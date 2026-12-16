@@ -12,7 +12,7 @@ from app.db import COLLECTIONS, get_db
 from app.letterboxd.curated_seeds import DIRECTORY_TARGETS
 from app.letterboxd.events import event_bus
 from app.letterboxd.film_resolver import resolve_letterboxd_film
-from app.letterboxd.http_client import CloudflareBlockedError
+from app.letterboxd.http_client import CloudflareBlockedError, fetch_letterboxd_html
 from app.letterboxd.list_service import (
     crawl_directory_pages,
     ensure_curated_seeds,
@@ -28,7 +28,12 @@ from app.letterboxd.list_service import (
     sync_pending_lists,
     to_soulstash_collection_entry,
 )
-from app.letterboxd.parser import extract_list_identity, parse_letterboxd_list_page, slugify
+from app.letterboxd.parser import (
+    extract_list_identity,
+    parse_letterboxd_film_page,
+    parse_letterboxd_list_page,
+    slugify,
+)
 
 router = APIRouter(prefix="/api", tags=["letterboxd"])
 
@@ -121,7 +126,7 @@ def _find_list_by_identifier(identifier: str) -> dict | None:
     raw = unquote(identifier or "").strip()
     if not raw:
         return None
-    return get_db()[COLLECTIONS["LETTERBOXD_LISTS"]].find_one(
+    return get_db()[COLLECTIONS["LISTS_ONLY"]].find_one(
         {
             "$or": [
                 {"slug": raw},
@@ -234,14 +239,14 @@ def populate_lists_only_endpoint(body: ListsOnlyPopulateRequest):
 @router.get("/letterboxd/categories")
 def get_categories():
     agg = list(
-        get_db()[COLLECTIONS["LETTERBOXD_LISTS"]].aggregate(
+        get_db()[COLLECTIONS["LISTS_ONLY"]].aggregate(
             [
                 {
                     "$group": {
-                        "_id": "$category",
+                        "_id": "$directoryUser",
                         "totalLists": {"$sum": 1},
-                        "syncedLists": {"$sum": {"$cond": [{"$gt": ["$movieCount", 0]}, 1, 0]}},
-                        "totalFilms": {"$sum": "$movieCount"},
+                        "syncedLists": {"$sum": {"$cond": [{"$gt": ["$expectedCount", 0]}, 1, 0]}},
+                        "totalFilms": {"$sum": "$expectedCount"},
                     }
                 },
                 {"$sort": {"totalLists": -1}},
@@ -251,7 +256,7 @@ def get_categories():
     return {
         "categories": [
             {
-                "category": c.get("_id") or "Uncategorized",
+                "category": c.get("_id") or "other",
                 "totalLists": c.get("totalLists", 0),
                 "syncedLists": c.get("syncedLists", 0),
                 "totalFilms": c.get("totalFilms", 0),
@@ -264,9 +269,10 @@ def get_categories():
 @router.get("/letterboxd/lists")
 def list_collections(
     page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=50),
+    limit: int = Query(24, ge=1, le=50),
     q: str = "",
     category: str = "",
+    directoryUser: str = "",
     live: bool = False,
     x_letterboxd_cookie: str = Header(default=""),
     x_letterboxd_ua: str = Header(default=""),
@@ -274,6 +280,7 @@ def list_collections(
     return search_lists(
         q=q,
         category=category,
+        directory_user=directoryUser,
         page=page,
         limit=limit,
         live=live,
@@ -287,7 +294,7 @@ def search_collections(
     q: str = "",
     query: str = "",
     page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=50),
+    limit: int = Query(24, ge=1, le=50),
     live: bool = True,
     x_letterboxd_cookie: str = Header(default=""),
     x_letterboxd_ua: str = Header(default=""),
@@ -303,14 +310,59 @@ def search_collections(
     )
 
 
+@router.get("/letterboxd/live/list")
+def live_parse_list(
+    url: str,
+    page: int = Query(1, ge=1),
+    x_letterboxd_cookie: str = Header(default=""),
+    x_letterboxd_ua: str = Header(default=""),
+):
+    clean_url = (url or "").strip().rstrip("/") + "/"
+    if not clean_url.startswith("https://letterboxd.com/") or "/list/" not in clean_url:
+        raise HTTPException(status_code=400, detail="Valid Letterboxd list URL is required")
+    target = clean_url if page == 1 else f"{re.sub(r'/page/\\d+/?$', '/', clean_url)}page/{page}/"
+    try:
+        html, _, _ = fetch_letterboxd_html(
+            target,
+            cookie_override=x_letterboxd_cookie,
+            user_agent_override=x_letterboxd_ua,
+        )
+        parsed = parse_letterboxd_list_page(html, target)
+        return {"ok": True, "url": clean_url, "page": page, **parsed}
+    except CloudflareBlockedError as exc:
+        return {"ok": False, "challengeRequired": True, "challengeUrl": target, "error": str(exc), "items": []}
+
+
+@router.get("/letterboxd/live/film")
+def live_parse_film(
+    slug: str = "",
+    url: str = "",
+    x_letterboxd_cookie: str = Header(default=""),
+    x_letterboxd_ua: str = Header(default=""),
+):
+    clean_slug = (slug or "").strip()
+    if not clean_slug and url:
+        m = re.search(r"/film/([^/]+)/?", url)
+        clean_slug = m.group(1) if m else ""
+    if not clean_slug:
+        raise HTTPException(status_code=400, detail="slug or film url is required")
+    target = f"https://letterboxd.com/film/{clean_slug}/"
+    try:
+        html, _, _ = fetch_letterboxd_html(
+            target,
+            cookie_override=x_letterboxd_cookie,
+            user_agent_override=x_letterboxd_ua,
+        )
+        return {"ok": True, **parse_letterboxd_film_page(html, clean_slug)}
+    except CloudflareBlockedError as exc:
+        return {"ok": False, "challengeRequired": True, "challengeUrl": target, "error": str(exc)}
+
+
 @router.get("/letterboxd/lists/{slug}")
-def get_single_list(slug: str, refresh: bool = False):
+def get_single_list(slug: str):
     doc = _find_list_by_identifier(slug)
     if not doc:
         raise HTTPException(status_code=404, detail="Letterboxd list not found")
-    if (refresh or doc.get("syncStatus") == "pending" or doc.get("movieCount", 0) == 0) and doc.get("url"):
-        res = scrape_and_store_list(doc["url"], category=doc.get("category", ""), name_override=doc.get("name", ""))
-        return {**res["list"], "diff": res["diff"]}
     return serialize_doc(doc)
 
 

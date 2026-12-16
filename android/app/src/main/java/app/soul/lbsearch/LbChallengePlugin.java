@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
@@ -116,6 +117,8 @@ public class LbChallengePlugin extends Plugin {
         hiddenHost.setAlpha(0f);
         hiddenHost.setClickable(false);
         hiddenHost.setFocusable(false);
+        hiddenHost.setEnabled(false);
+        hiddenHost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         // Keep offscreen rather than View.GONE so Chromium JS/AJAX runs unthrottled.
         hiddenHost.setTranslationX(50000f);
         hiddenHost.addView(webView, new FrameLayout.LayoutParams(
@@ -215,9 +218,11 @@ public class LbChallengePlugin extends Plugin {
             "      links++;" +
             "    }" +
             "  }" +
+            "  var filmNodes = document.querySelectorAll('ul.poster-list > li, ul.film-list > li, div.poster-grid li, [data-film-slug], #content a[href*=\"/film/\"]').length;" +
+            "  var filmPageReady = !!document.querySelector('h1.headline-1, a[href*=\"themoviedb.org/movie/\"], #film-page-wrapper');" +
             "  var noRes = /there were no|no results|no matches|no lists found|couldn.t find any|nothing found|0 results/i.test(b);" +
             "  var spin = !!document.querySelector('.ajax-loading, .loading-indicator, .spinner, .-loading, .load-more-loading');" +
-            "  return JSON.stringify({ title: t, cf: cf, links: links, noRes: noRes, spin: spin, ready: document.readyState });" +
+            "  return JSON.stringify({ title: t, cf: cf, links: links, films: filmNodes, filmPage: filmPageReady, noRes: noRes, spin: spin, ready: document.readyState });" +
             "})()";
 
         poller = new Runnable() {
@@ -230,6 +235,8 @@ public class LbChallengePlugin extends Plugin {
                     long now = System.currentTimeMillis();
                     boolean isCf = false;
                     int listLinks = 0;
+                    int filmCount = 0;
+                    boolean filmPage = false;
                     boolean noRes = false;
                     boolean spin = false;
                     String title = "";
@@ -242,6 +249,8 @@ public class LbChallengePlugin extends Plugin {
                             title = st.optString("title", "");
                             isCf = st.optBoolean("cf", false);
                             listLinks = st.optInt("links", 0);
+                            filmCount = st.optInt("films", 0);
+                            filmPage = st.optBoolean("filmPage", false);
                             noRes = st.optBoolean("noRes", false);
                             spin = st.optBoolean("spin", false);
                             ready = st.optString("ready", "");
@@ -262,9 +271,16 @@ public class LbChallengePlugin extends Plugin {
                     }
 
                     firstChallengeSeenAtMs = 0L;
-                    boolean searchDone = "search".equals(waitMode)
-                        ? (listLinks > 0 || (noRes && "complete".equals(ready) && !spin))
-                        : ("complete".equals(ready) && title.toLowerCase().contains("letterboxd"));
+                    boolean searchDone;
+                    if ("search".equals(waitMode)) {
+                        searchDone = (listLinks > 0 || (noRes && "complete".equals(ready) && !spin));
+                    } else if ("list".equals(waitMode)) {
+                        searchDone = ("complete".equals(ready) && (filmCount > 0 || noRes || title.toLowerCase().contains("letterboxd")));
+                    } else if ("film".equals(waitMode)) {
+                        searchDone = ("complete".equals(ready) && filmPage);
+                    } else {
+                        searchDone = ("complete".equals(ready) && title.toLowerCase().contains("letterboxd"));
+                    }
 
                     if (searchDone && !spin) {
                         if (settledCandidateAtMs == 0L) {

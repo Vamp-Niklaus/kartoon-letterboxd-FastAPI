@@ -4,11 +4,12 @@ from pymongo.database import Database
 from app.config import settings
 
 COLLECTIONS = {
-    "LETTERBOXD_LISTS": "letterboxd_lists",
     "LISTS_ONLY": "lists-only",
+    "KARTOONS_AUTH": "kartoons_auth",
+    # Aliases kept only for legacy callers; do not auto-create separate collections.
+    "LETTERBOXD_LISTS": "lists-only",
     "LETTERBOXD_FILMS": "letterboxd_films",
     "LETTERBOXD_JOBS": "letterboxd_jobs",
-    "KARTOONS_AUTH": "kartoons_auth",
 }
 
 _client: MongoClient | None = None
@@ -42,25 +43,12 @@ def close_db() -> None:
 
 
 def init_indexes(database: Database) -> None:
-    lists = database[COLLECTIONS["LETTERBOXD_LISTS"]]
-    lists.create_index([("slug", ASCENDING)], unique=True)
-    lists.create_index([("url", ASCENDING)], unique=True, sparse=True)
-    lists.create_index([("category", ASCENDING), ("popularityRank", ASCENDING)])
-    lists.create_index([("updatedAt", DESCENDING)])
-    lists.create_index(
-        [("name", TEXT), ("description", TEXT), ("owner", TEXT), ("movies.title", TEXT)],
-        name="letterboxd_lists_text",
-    )
-
-    films = database[COLLECTIONS["LETTERBOXD_FILMS"]]
-    films.create_index([("slug", ASCENDING)], unique=True)
-    films.create_index([("tmdbId", ASCENDING)], sparse=True)
-    films.create_index([("imdbId", ASCENDING)], sparse=True)
-
-    jobs = database[COLLECTIONS["LETTERBOXD_JOBS"]]
-    jobs.create_index([("jobId", ASCENDING)], unique=True)
-
     lists_only = database[COLLECTIONS["LISTS_ONLY"]]
     lists_only.create_index([("slug", ASCENDING)], unique=True)
     lists_only.create_index([("url", ASCENDING)], unique=True, sparse=True)
-    lists_only.create_index([("directoryUser", ASCENDING), ("populated", ASCENDING)])
+    lists_only.create_index([("directoryUser", ASCENDING), ("expectedCount", DESCENDING)])
+    lists_only.create_index([("category", ASCENDING), ("expectedCount", DESCENDING)])
+    lists_only.create_index(
+        [("name", TEXT), ("description", TEXT), ("owner", TEXT), ("directoryUser", TEXT)],
+        name="lists_only_text",
+    )

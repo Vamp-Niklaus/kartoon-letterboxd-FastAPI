@@ -35,14 +35,32 @@ export function setLocalLetterboxdCookie(val) {
   } catch {}
 }
 
+function pickPosterSrc(img, wrap) {
+  if (!img && !wrap) return '';
+  const srcset = (img?.getAttribute('srcset') || '').split(',')[0]?.trim().split(' ')[0] || '';
+  const candidates = [
+    img?.getAttribute('data-src'),
+    img?.getAttribute('data-lazy-src'),
+    srcset,
+    img?.getAttribute('src'),
+    wrap?.getAttribute('data-poster-url'),
+  ];
+  return (
+    candidates
+      .map((u) => String(u || '').trim())
+      .find((u) => u && !u.includes('empty-poster') && !u.includes('avatar') && !u.includes('/static/')) || ''
+  );
+}
+
 function extractPostersFromContainer(el) {
   const movies = [];
   if (!el) return movies;
   const imgs = el.querySelectorAll('.poster-list img, .film-poster img, img');
   for (const img of imgs) {
-    const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
-    if (!src || src.includes('empty-poster') || src.includes('avatar') || src.includes('/static/')) continue;
-    if (!src.includes('ltrbxd') && !src.includes('tmdb')) continue;
+    const wrap = img.closest('[data-film-slug], [data-target-link], [data-poster-url]');
+    const src = pickPosterSrc(img, wrap);
+    if (!src) continue;
+    if (!src.includes('ltrbxd') && !src.includes('tmdb') && !src.startsWith('http')) continue;
     movies.push({
       title: img.getAttribute('alt') || '',
       poster_path: src,
@@ -53,7 +71,7 @@ function extractPostersFromContainer(el) {
 }
 
 /**
- * Parses Letterboxd /search/lists/<q>/ HTML directly in the browser/WebView (desktop & mobile markup).
+ * Parses Letterboxd /search/lists/<q>/ HTML directly in client/WebView (desktop & mobile markup).
  */
 export function parseLetterboxdSearchHtmlClient(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -85,14 +103,19 @@ export function parseLetterboxdSearchHtmlClient(html) {
       el?.textContent ||
       ''
     ).replace(/,/g, '');
-    const m = cntTxt.match(/(\d+)\s*films?/i) || (el?.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '').match(/(\d+)/);
+    const m =
+      cntTxt.match(/(\d+)\s*films?/i) ||
+      (el?.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '').match(/(\d+)/);
     const descEl = el?.querySelector('.body-text, .list-description');
     const posters = extractPostersFromContainer(el);
 
     if (byUrl.has(cleanUrl)) {
       const existing = byUrl.get(cleanUrl);
       if (candidateName && existing.name === fallbackName) existing.name = candidateName;
-      if (!existing.movies.length && posters.length) existing.movies = posters;
+      if (!existing.previewImages.length && posters.length) {
+        existing.movies = posters;
+        existing.previewImages = posters.map((p) => p.poster_path);
+      }
       if (!existing.expectedCount && m) existing.expectedCount = Number(m[1]);
       return;
     }
@@ -103,11 +126,12 @@ export function parseLetterboxdSearchHtmlClient(html) {
       name: candidateName || fallbackName,
       url: cleanUrl,
       owner: ownerEl ? ownerEl.textContent.trim() : ownerFromUrl,
+      directoryUser: ownerFromUrl,
       expectedCount: m ? Number(m[1]) : 0,
-      movieCount: 0,
       description: descEl ? descEl.textContent.trim() : '',
-      category: 'Live Letterboxd Search',
-      syncStatus: 'pending',
+      category: 'Live Search',
+      source: 'letterboxd-live',
+      previewImages: posters.map((p) => p.poster_path),
       movies: posters,
     };
     byUrl.set(cleanUrl, item);
@@ -137,7 +161,167 @@ export function parseLetterboxdSearchHtmlClient(html) {
 }
 
 /**
- * Lightweight client-side helper for browser/SPA/Capacitor integration.
+ * Parses a Letterboxd list page HTML directly on the client.
+ */
+export function parseLetterboxdListPageClient(html, pageUrl = '') {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const h1 = doc.querySelector('h1.title-1, h1');
+  const ogTitle = doc.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+  const title =
+    (h1?.textContent || '').trim() ||
+    ogTitle.replace(/\s*•\s*Letterboxd.*$/i, '').trim() ||
+    (doc.title || '').replace(/\s*•\s*Letterboxd.*$/i, '').trim();
+
+  const descEl = doc.querySelector('.list-description .body-text, .body-text.-prose');
+  const metaDesc = doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
+  const description = (descEl?.textContent || '').trim() || metaDesc.trim();
+
+  const ownerEl = doc.querySelector('a.owner .displayname, [itemprop="name"]');
+  let ownerFromUrl = 'letterboxd';
+  try {
+    const parts = new URL(pageUrl, 'https://letterboxd.com').pathname.split('/').filter(Boolean);
+    if (parts[0]) ownerFromUrl = parts[0];
+  } catch {}
+  const owner = (ownerEl?.textContent || '').trim() || ownerFromUrl;
+
+  const backdropEl = doc.querySelector('#backdrop');
+  const banner = backdropEl?.getAttribute('data-backdrop2x') || backdropEl?.getAttribute('data-backdrop') || '';
+
+  const items = [];
+  const seen = new Set();
+  const nodes = doc.querySelectorAll('ul.poster-list > li, ul.film-list > li, div.poster-grid > ul > li');
+  nodes.forEach((li, idx) => {
+    const poster = li.querySelector('[data-target-link], [data-film-slug], .film-poster');
+    const linkEl = li.querySelector('a[href*="/film/"]');
+    const target = poster?.getAttribute('data-target-link') || linkEl?.getAttribute('href') || '';
+    const m = target.match(/\/film\/([^/]+)\/?/);
+    const filmSlug = poster?.getAttribute('data-film-slug') || m?.[1] || '';
+    if (!filmSlug || seen.has(filmSlug)) return;
+    seen.add(filmSlug);
+
+    const img = li.querySelector('img');
+    const rawName =
+      poster?.getAttribute('data-item-name') ||
+      poster?.getAttribute('data-film-name') ||
+      img?.getAttribute('alt') ||
+      filmSlug.replace(/-/g, ' ');
+    const yrMatch = rawName.match(/\((\d{4})\)\s*$/);
+    const yrAttr = poster?.getAttribute('data-film-release-year');
+    const releaseYear = yrAttr && /^\d{4}$/.test(yrAttr) ? Number(yrAttr) : yrMatch ? Number(yrMatch[1]) : null;
+    const cleanTitle = yrMatch ? rawName.replace(/\s*\(\d{4}\)\s*$/, '').trim() : rawName.trim();
+
+    let ownerRating = null;
+    const rawRating = li.getAttribute('data-owner-rating');
+    if (rawRating && /^\d+$/.test(rawRating) && Number(rawRating) > 0) {
+      ownerRating = Number(rawRating) / 2;
+    } else {
+      const starText = (li.querySelector('span.rating')?.textContent || '').trim();
+      if (starText) {
+        const stars = (starText.match(/★/g) || []).length + (starText.includes('½') ? 0.5 : 0);
+        if (stars > 0) ownerRating = stars;
+      }
+    }
+
+    const posAttr = poster?.getAttribute('data-list-index');
+    const position = posAttr && /^\d+$/.test(posAttr) ? Number(posAttr) + 1 : idx + 1;
+    const posterUrl = pickPosterSrc(img, poster);
+
+    items.push({
+      filmSlug,
+      filmUrl: `https://letterboxd.com/film/${filmSlug}/`,
+      title: cleanTitle,
+      releaseYear,
+      ownerRating,
+      position,
+      posterUrl,
+    });
+  });
+
+  const nextEl = doc.querySelector('a.next, .paginate-nextprev a.next');
+  const nextHref = nextEl?.getAttribute('href') || '';
+  const nextUrl = nextHref ? new URL(nextHref, 'https://letterboxd.com').href : null;
+
+  let totalPages = 1;
+  doc.querySelectorAll('.paginate-pages a, .paginate-pages span').forEach((p) => {
+    const n = Number((p.textContent || '').trim());
+    if (Number.isFinite(n) && n > totalPages) totalPages = n;
+  });
+
+  return { title, description, owner, banner, items, nextUrl, totalPages };
+}
+
+/**
+ * Parses a single Letterboxd film page HTML directly on the client.
+ */
+export function parseLetterboxdFilmPageClient(html, filmSlug = '') {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const tmdbHref = doc.querySelector('a[href*="themoviedb.org/movie/"], a[data-track-action="TMDB"]')?.getAttribute('href') || '';
+  const tmdbMatch = tmdbHref.match(/themoviedb\.org\/movie\/(\d+)/) || html.match(/themoviedb\.org\/movie\/(\d+)/);
+  const tmdbId = tmdbMatch ? Number(tmdbMatch[1]) : null;
+
+  const imdbHref = doc.querySelector('a[href*="imdb.com/title/"]')?.getAttribute('href') || '';
+  const imdbMatch = imdbHref.match(/imdb\.com\/title\/(tt\d+)/) || html.match(/imdb\.com\/title\/(tt\d+)/);
+  const imdbId = imdbMatch ? imdbMatch[1] : '';
+
+  const h1 = (doc.querySelector('h1.headline-1 .name, h1.headline-1')?.textContent || '').trim();
+  const ogTitle = (doc.querySelector('meta[property="og:title"]')?.getAttribute('content') || '').trim();
+  const title = h1 || ogTitle.replace(/\s*\(\d{4}\)\s*$/, '').trim() || filmSlug;
+
+  const yrTxt = (doc.querySelector('.releaseyear a')?.textContent || '').trim();
+  const yrMatch = ogTitle.match(/\((\d{4})\)/);
+  const releaseYear = /^\d{4}$/.test(yrTxt) ? Number(yrTxt) : yrMatch ? Number(yrMatch[1]) : null;
+
+  const director = (doc.querySelector('meta[name="twitter:data1"]')?.getAttribute('content') || '').trim();
+  const ratRaw = (doc.querySelector('meta[name="twitter:data2"]')?.getAttribute('content') || '').trim();
+  const ratMatch = ratRaw.match(/([\d.]+)\s+out of\s+5/i);
+  const letterboxdRating = ratMatch ? Number(ratMatch[1]) : null;
+
+  const genres = [];
+  doc.querySelectorAll('a[href*="/films/genre/"]').forEach((g) => {
+    const t = (g.textContent || '').trim();
+    if (t && !genres.includes(t)) genres.push(t);
+  });
+
+  const footerTxt = (doc.querySelector('.text-link.text-footer')?.textContent || '').trim();
+  const rtMatch = footerTxt.match(/(\d+)\s*mins?/i);
+  const runtime = rtMatch ? Number(rtMatch[1]) : null;
+
+  const overview =
+    (doc.querySelector('.truncate p')?.textContent || '').trim() ||
+    (doc.querySelector('meta[name="description"]')?.getAttribute('content') || '').trim();
+
+  const bd = doc.querySelector('#backdrop');
+  const backdropUrl = bd?.getAttribute('data-backdrop') || bd?.getAttribute('data-backdrop2x') || '';
+  const posterUrl = (doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || '').trim();
+
+  return {
+    slug: filmSlug,
+    filmUrl: filmSlug ? `https://letterboxd.com/film/${filmSlug}/` : '',
+    tmdbId,
+    imdbId,
+    title,
+    releaseYear,
+    director,
+    letterboxdRating,
+    genres,
+    runtime,
+    overview,
+    posterUrl,
+    backdropUrl,
+  };
+}
+
+function relayHeaders() {
+  const localCookie = getLocalLetterboxdCookie();
+  if (!localCookie) return {};
+  return {
+    'X-Letterboxd-Cookie': localCookie,
+    'X-Letterboxd-UA': navigator.userAgent,
+  };
+}
+
+/**
+ * Lightweight client-side SDK for lists-only browsing + hidden dynamic Letterboxd parsing.
  */
 export function createLetterboxdClient(apiBase) {
   const base = String(apiBase ?? resolveDefaultApiBase()).replace(/\/+$/, '');
@@ -145,38 +329,31 @@ export function createLetterboxdClient(apiBase) {
   return {
     apiBase: base,
 
-    tmdbRedirectUrl(tmdbId) {
-      return `https://letterboxd.com/tmdb/${encodeURIComponent(tmdbId)}`;
-    },
-
-    async lookupTmdbMapping(tmdbId) {
-      const res = await fetch(`${base}/api/letterboxd/tmdb/${encodeURIComponent(tmdbId)}`);
-      if (!res.ok) throw new Error(`Lookup failed (${res.status})`);
-      return res.json();
-    },
-
-    async saveTmdbMapping({ tmdbId, letterboxdSlug, letterboxdUrl }) {
-      const res = await fetch(`${base}/api/letterboxd/tmdb/map`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tmdbId, letterboxdSlug, letterboxdUrl }),
+    async fetchListsOnly({ page = 1, limit = 24, q = '', directoryUser = '' } = {}) {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+        q: String(q || ''),
+        directoryUser: String(directoryUser || ''),
+        live: 'false',
       });
-      if (!res.ok) throw new Error(`Save mapping failed (${res.status})`);
+      const res = await fetch(`${base}/api/letterboxd/lists?${params}`);
+      if (!res.ok) throw new Error(`Failed to load lists (${res.status})`);
       return res.json();
     },
 
-    /**
-     * Client-first live Letterboxd search pipeline:
-     * - On Capacitor Android APK: fetches directly via native CapacitorHttp + LbChallenge overlay (zero backend!).
-     * - On standard browser: tries direct fetch (works in extensions/Tauri), falls back to backend live relay.
-     */
-    async searchLiveLetterboxd(q, { page = 1, limit = 20 } = {}) {
+    async fetchCategories() {
+      const res = await fetch(`${base}/api/letterboxd/categories`);
+      if (!res.ok) throw new Error(`Failed to load users (${res.status})`);
+      return res.json();
+    },
+
+    async searchLiveLetterboxd(q, { page = 1, limit = 24 } = {}) {
       const cleanQ = String(q || '').trim();
       const targetUrl = buildLetterboxdSearchUrl(cleanQ, page);
 
-      // Native Capacitor Android path: zero backend call, WebView overlay on CF challenge
       if (isNativeCapacitor()) {
-        const html = await fetchLetterboxdHtmlNative(targetUrl);
+        const html = await fetchLetterboxdHtmlNative(targetUrl, { mode: 'search' });
         const parsed = parseLetterboxdSearchHtmlClient(html);
         return {
           query: cleanQ,
@@ -186,11 +363,10 @@ export function createLetterboxdClient(apiBase) {
           hasMore: parsed.hasMore,
           challengeRequired: false,
           challengeUrl: targetUrl,
-          mode: 'native-capacitor',
+          mode: 'native-hidden',
         };
       }
 
-      // Direct browser fetch (works in CORS-free contexts like Tauri / extensions)
       try {
         const direct = await fetch(targetUrl, { credentials: 'include' });
         if (direct.status === 403) {
@@ -230,84 +406,91 @@ export function createLetterboxdClient(apiBase) {
           };
         }
       } catch {
-        // Standard web tab CORS block -> fall through to stateless local-cookie backend relay
+        // Browser CORS block -> fall back to stateless relay
       }
 
-      const localCookie = getLocalLetterboxdCookie();
-      const headers = {};
-      if (localCookie) {
-        headers['X-Letterboxd-Cookie'] = localCookie;
-        headers['X-Letterboxd-UA'] = navigator.userAgent;
-      }
       const params = new URLSearchParams({
         q: cleanQ,
         page: String(page),
         limit: String(limit),
         live: 'true',
       });
-      const res = await fetch(`${base}/api/letterboxd/search?${params}`, { headers });
+      const res = await fetch(`${base}/api/letterboxd/search?${params}`, { headers: relayHeaders() });
       if (!res.ok) throw new Error(`Search failed (${res.status})`);
       const data = await res.json();
       return {
         ...data,
         challengeRequired: Boolean(data.liveSearchBlocked),
         challengeUrl: targetUrl,
-        mode: localCookie ? 'local-cookie-relay' : 'db-plus-relay',
+        mode: getLocalLetterboxdCookie() ? 'cookie-relay' : 'lists-only+relay',
       };
     },
 
-    async searchLists(q, { page = 1, limit = 20, live = false } = {}) {
-      const params = new URLSearchParams({
-        q: String(q || ''),
-        page: String(page),
-        limit: String(limit),
-        live: String(live),
-      });
-      const headers = {};
-      const localCookie = getLocalLetterboxdCookie();
-      if (live && localCookie) {
-        headers['X-Letterboxd-Cookie'] = localCookie;
-        headers['X-Letterboxd-UA'] = navigator.userAgent;
+    /**
+     * Combines fast local `lists-only` matches with live Letterboxd dynamic results.
+     */
+    async searchHybrid(q, { page = 1, limit = 24, directoryUser = '' } = {}) {
+      const cleanQ = String(q || '').trim();
+      if (!cleanQ) {
+        const res = await this.fetchListsOnly({ page, limit, directoryUser });
+        return { ...res, mode: 'lists-only' };
       }
-      const res = await fetch(`${base}/api/letterboxd/search?${params}`, { headers });
-      if (!res.ok) throw new Error(`Search failed (${res.status})`);
-      return res.json();
-    },
 
-    async scrapeOrRefreshList(url, { category = '', name = '', resolveLimit = 5 } = {}) {
-      const res = await fetch(`${base}/api/letterboxd/lists/scrape`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, category, name, resolveLimit }),
-      });
-      if (!res.ok) throw new Error(`Scrape failed (${res.status})`);
-      return res.json();
-    },
+      const [dbRes, liveRes] = await Promise.all([
+        this.fetchListsOnly({ page, limit, q: cleanQ, directoryUser }).catch(() => ({ lists: [], total: 0, hasMore: false })),
+        this.searchLiveLetterboxd(cleanQ, { page, limit }),
+      ]);
 
-    async ingestHtml(html, { url = '', kind = 'directory', category = 'Discovered Lists', autoScrape = false } = {}) {
-      const res = await fetch(`${base}/api/letterboxd/ingest/html`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ html, url, kind, category, autoScrape }),
-      });
-      if (!res.ok) throw new Error(`Ingest failed (${res.status})`);
-      return res.json();
-    },
-
-    subscribeEvents(handlers = {}) {
-      const es = new EventSource(`${base}/api/letterboxd/events`);
-      for (const evt of ['connected', 'list:progress', 'list:updated', 'directory:progress', 'job:started', 'job:progress', 'job:completed']) {
-        if (typeof handlers[evt] === 'function') {
-          es.addEventListener(evt, (e) => {
-            try {
-              handlers[evt](JSON.parse(e.data));
-            } catch {
-              handlers[evt](e.data);
-            }
-          });
-        }
+      const merged = [];
+      const seenUrls = new Set();
+      for (const item of [...(dbRes.lists || []), ...(liveRes.lists || [])]) {
+        const key = (item.url || item.slug || '').replace(/\/+$/, '/');
+        if (!key || seenUrls.has(key)) continue;
+        seenUrls.add(key);
+        merged.push(item);
       }
-      return () => es.close();
+
+      return {
+        query: cleanQ,
+        page,
+        total: Math.max(dbRes.total || 0, merged.length),
+        lists: merged,
+        hasMore: Boolean(dbRes.hasMore || liveRes.hasMore),
+        challengeRequired: Boolean(liveRes.challengeRequired),
+        challengeUrl: liveRes.challengeUrl,
+        mode: `${liveRes.mode || 'dynamic'} + lists-only`,
+      };
+    },
+
+    async fetchListDynamic(url, { page = 1 } = {}) {
+      const baseListUrl = String(url || '').trim().replace(/\/page\/\d+\/?$/, '/').replace(/\/+$/, '') + '/';
+      const targetUrl = page > 1 ? `${baseListUrl}page/${page}/` : baseListUrl;
+
+      if (isNativeCapacitor()) {
+        const html = await fetchLetterboxdHtmlNative(targetUrl, { mode: 'list' });
+        const parsed = parseLetterboxdListPageClient(html, targetUrl);
+        return { ok: true, url: baseListUrl, page, mode: 'native-hidden', ...parsed };
+      }
+
+      const params = new URLSearchParams({ url: baseListUrl, page: String(page) });
+      const res = await fetch(`${base}/api/letterboxd/live/list?${params}`, { headers: relayHeaders() });
+      if (!res.ok) throw new Error(`Failed to open list (${res.status})`);
+      return res.json();
+    },
+
+    async fetchFilmDynamic(filmSlug) {
+      const clean = String(filmSlug || '').trim();
+      const targetUrl = `https://letterboxd.com/film/${encodeURIComponent(clean)}/`;
+
+      if (isNativeCapacitor()) {
+        const html = await fetchLetterboxdHtmlNative(targetUrl, { mode: 'film' });
+        return { ok: true, mode: 'native-hidden', ...parseLetterboxdFilmPageClient(html, clean) };
+      }
+
+      const params = new URLSearchParams({ slug: clean });
+      const res = await fetch(`${base}/api/letterboxd/live/film?${params}`, { headers: relayHeaders() });
+      if (!res.ok) throw new Error(`Failed to load film (${res.status})`);
+      return res.json();
     },
   };
 }

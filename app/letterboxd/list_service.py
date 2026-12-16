@@ -644,57 +644,21 @@ def search_lists(
     *,
     q: str = "",
     category: str = "",
+    directory_user: str = "",
     page: int = 1,
-    limit: int = 20,
+    limit: int = 24,
     live: bool = False,
     cookie_override: str = "",
     user_agent_override: str = "",
 ) -> dict:
-    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    lists_col = get_db()[COLLECTIONS["LISTS_ONLY"]]
     clean_q = (q or "").strip()
+    clean_user = (directory_user or "").strip()
     offset = (page - 1) * limit
 
-    live_blocked = False
-    live_discovered: list[dict] = []
-    live_has_next = False
-
-    if live and clean_q:
-        encoded_q = quote(clean_q, safe="")
-        search_url = f"https://letterboxd.com/search/lists/{encoded_q}/page/{page}/"
-        try:
-            html, _, _ = fetch_letterboxd_html(
-                search_url,
-                cookie_override=cookie_override,
-                user_agent_override=user_agent_override,
-            )
-            ingested = ingest_directory_html(html, category=f"Search: {clean_q}")
-            live_discovered = ingested["lists"]
-            live_has_next = bool(ingested["nextUrl"])
-            if live_discovered:
-                # Return the exact Letterboxd search page results directly (merged with any existing DB movies/status)
-                slugs = [d["slug"] for d in live_discovered]
-                existing_map = {
-                    doc["slug"]: serialize_doc(doc)
-                    for doc in lists_col.find({"slug": {"$in": slugs}})
-                }
-                ordered_lists = [existing_map.get(d["slug"]) or {**d, "expectedCount": d.get("movieCount", 0), "movieCount": 0, "syncStatus": "pending", "movies": []} for d in live_discovered]
-                return {
-                    "query": clean_q,
-                    "page": page,
-                    "limit": limit,
-                    "total": len(ordered_lists),
-                    "hasMore": live_has_next,
-                    "liveSearchBlocked": False,
-                    "clientSearchUrl": search_url,
-                    "liveDiscoveredCount": len(live_discovered),
-                    "lists": ordered_lists,
-                }
-        except CloudflareBlockedError:
-            live_blocked = True
-        except Exception as exc:
-            print(f"[LiveSearch] Error querying {search_url}: {exc}")
-
     flt: dict = {}
+    if clean_user:
+        flt["directoryUser"] = clean_user
     if category:
         flt["category"] = {"$regex": f"^{re.escape(category)}$", "$options": "i"}
     if clean_q:
@@ -703,29 +667,84 @@ def search_lists(
             {"name": rx},
             {"description": rx},
             {"owner": rx},
+            {"directoryUser": rx},
             {"slug": rx},
             {"category": rx},
-            {"movies.title": rx},
         ]
 
     total = lists_col.count_documents(flt)
-    docs = list(
+    db_docs = list(
         lists_col.find(flt)
-        .sort([("movieCount", DESCENDING), ("popularityRank", ASCENDING), ("updatedAt", DESCENDING)])
+        .sort([("expectedCount", DESCENDING), ("updatedAt", DESCENDING)])
         .skip(offset)
         .limit(limit)
     )
+    serialized_db = [serialize_doc(d) for d in db_docs]
+
+    live_blocked = False
+    live_discovered: list[dict] = []
+    live_has_next = False
+
+    if live and clean_q:
+        encoded_q = quote(clean_q, safe="")
+        search_url = f"https://letterboxd.com/search/lists/{encoded_q}/page/{page}/" if page > 1 else f"https://letterboxd.com/search/lists/{encoded_q}/"
+        try:
+            html, _, _ = fetch_letterboxd_html(
+                search_url,
+                cookie_override=cookie_override,
+                user_agent_override=user_agent_override,
+            )
+            parsed = parse_letterboxd_list_directory(html)
+            live_discovered = [
+                {
+                    **item,
+                    "expectedCount": item.get("movieCount", 0),
+                    "directoryUser": item.get("owner", ""),
+                    "category": "Live Letterboxd Search",
+                    "source": "letterboxd-live",
+                }
+                for item in parsed["results"]
+            ]
+            live_has_next = bool(parsed["nextUrl"])
+            if live_discovered:
+                merged: list[dict] = []
+                seen_urls: set[str] = set()
+                for item in [*serialized_db, *live_discovered]:
+                    u = item.get("url") or item.get("slug")
+                    if not u or u in seen_urls:
+                        continue
+                    seen_urls.add(u)
+                    merged.append(item)
+                return {
+                    "query": clean_q,
+                    "page": page,
+                    "limit": limit,
+                    "total": max(total, len(merged)),
+                    "hasMore": (offset + len(db_docs) < total) or live_has_next,
+                    "liveSearchBlocked": False,
+                    "clientSearchUrl": search_url,
+                    "liveDiscoveredCount": len(live_discovered),
+                    "lists": merged,
+                }
+        except CloudflareBlockedError:
+            live_blocked = True
+        except Exception as exc:
+            print(f"[LiveSearch] Error querying {search_url}: {exc}")
 
     return {
         "query": clean_q,
         "page": page,
         "limit": limit,
         "total": total,
-        "hasMore": (offset + len(docs) < total) or live_has_next,
+        "hasMore": (offset + len(db_docs) < total) or live_has_next,
         "liveSearchBlocked": live_blocked,
-        "clientSearchUrl": f"https://letterboxd.com/search/lists/{quote(clean_q, safe='')}/page/{page}/" if clean_q else None,
+        "clientSearchUrl": (
+            f"https://letterboxd.com/search/lists/{quote(clean_q, safe='')}/page/{page}/"
+            if (clean_q and page > 1)
+            else (f"https://letterboxd.com/search/lists/{quote(clean_q, safe='')}/" if clean_q else None)
+        ),
         "liveDiscoveredCount": len(live_discovered),
-        "lists": [serialize_doc(d) for d in docs],
+        "lists": serialized_db,
     }
 
 

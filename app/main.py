@@ -11,7 +11,6 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.db import COLLECTIONS, close_db, connect_db, get_db
 from app.kartoons.token_store import get_token_status
-from app.letterboxd.list_service import ensure_curated_seeds, start_auto_sync_scheduler
 from app.routes.admin_routes import router as admin_router
 from app.routes.letterboxd_routes import router as letterboxd_router
 
@@ -22,8 +21,6 @@ START_TIME = time.time()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     connect_db()
-    ensure_curated_seeds(scrape_missing=False)
-    start_auto_sync_scheduler()
     yield
     close_db()
 
@@ -65,14 +62,12 @@ def health(request: Request):
     uptime = time.time() - START_TIME
     db_ok = True
     lists_count = 0
-    synced_count = 0
-    films_count = 0
+    users_count = 0
     kartoons_status = {}
     try:
         db = get_db()
-        lists_count = db[COLLECTIONS["LETTERBOXD_LISTS"]].count_documents({})
-        synced_count = db[COLLECTIONS["LETTERBOXD_LISTS"]].count_documents({"syncStatus": "synced", "movieCount": {"$gt": 0}})
-        films_count = db[COLLECTIONS["LETTERBOXD_FILMS"]].count_documents({})
+        lists_count = db[COLLECTIONS["LISTS_ONLY"]].count_documents({})
+        users_count = len(db[COLLECTIONS["LISTS_ONLY"]].distinct("directoryUser"))
         kartoons_status = get_token_status()
     except Exception:
         db_ok = False
@@ -115,8 +110,8 @@ def health(request: Request):
     <div class="grid">
       <div class="stat"><div class="label">Uptime</div><div class="val">{_format_uptime(uptime)}</div></div>
       <div class="stat"><div class="label">Cloud MongoDB</div><div class="val">{"Connected" if db_ok else "Error"}</div></div>
-      <div class="stat"><div class="label">Letterboxd Lists</div><div class="val">{synced_count} / {lists_count} synced</div></div>
-      <div class="stat"><div class="label">Mapped Films</div><div class="val">{films_count}</div></div>
+      <div class="stat"><div class="label">Letterboxd lists-only</div><div class="val">{lists_count}</div></div>
+      <div class="stat"><div class="label">Curated Users</div><div class="val">{users_count}</div></div>
       <div class="stat"><div class="label">Kartoons Bearer</div><div class="val">{"Configured" if kartoons_status.get("configured") else "Not Set"}</div></div>
       <div class="stat"><div class="label">Stremio Token</div><div class="val">{"Ready" if kartoons_status.get("stremio_configured") else "Not Set"}</div></div>
     </div>
@@ -138,7 +133,7 @@ def health(request: Request):
             "uptime": _format_uptime(uptime),
             "uptime_seconds": int(uptime),
             "mongodb_connected": db_ok,
-            "letterboxd": {"lists": lists_count, "synced": synced_count, "films": films_count},
+            "letterboxd": {"lists": lists_count, "users": users_count, "collection": COLLECTIONS["LISTS_ONLY"]},
             "kartoons": kartoons_status,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
