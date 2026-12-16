@@ -201,6 +201,24 @@ def ensure_curated_seeds(*, scrape_missing: bool = False, scrape_limit: int = 0,
     return {"totalCurated": len(CURATED_LETTERBOXD_LISTS), "inserted": inserted, "job": job}
 
 
+_JOB_SEMAPHORE = threading.Semaphore(1)
+
+
+def sync_pending_lists(*, limit: int = 0, resolve_limit: int = 5) -> dict:
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    cursor = (
+        lists_col.find({"$or": [{"syncStatus": "pending"}, {"movieCount": 0}]}, {"url": 1, "category": 1, "name": 1})
+        .sort([("popularityRank", ASCENDING), ("createdAt", ASCENDING)])
+    )
+    if limit > 0:
+        cursor = cursor.limit(limit)
+    targets = list(cursor)
+    if not targets:
+        return {"pending": 0, "job": None}
+    job = start_bulk_scrape_job(targets, label="pending-lists-sync", resolve_limit=resolve_limit)
+    return {"pending": len(targets), "job": job}
+
+
 def start_bulk_scrape_job(
     targets: list,
     *,
@@ -242,9 +260,10 @@ def start_bulk_scrape_job(
         return url
 
     def _runner():
-        event_bus.publish("job:started", {"jobId": job_id, "label": label, "total": len(targets)})
-        workers = min(5, max(1, len(targets)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with _JOB_SEMAPHORE:
+            event_bus.publish("job:started", {"jobId": job_id, "label": label, "total": len(targets)})
+            workers = min(2, max(1, len(targets)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(_scrape_one, t): t for t in targets}
             for fut in as_completed(futures):
                 t = futures[fut]
@@ -278,19 +297,19 @@ def start_bulk_scrape_job(
                     },
                 )
 
-        job_doc["status"] = "completed"
-        job_doc["finishedAt"] = datetime.now(timezone.utc)
-        jobs_col.update_one({"jobId": job_id}, {"$set": {"status": "completed", "finishedAt": job_doc["finishedAt"]}})
-        event_bus.publish(
-            "job:completed",
-            {
-                "jobId": job_id,
-                "label": label,
-                "total": job_doc["total"],
-                "succeeded": job_doc["succeeded"],
-                "failed": job_doc["failed"],
-            },
-        )
+            job_doc["status"] = "completed"
+            job_doc["finishedAt"] = datetime.now(timezone.utc)
+            jobs_col.update_one({"jobId": job_id}, {"$set": {"status": "completed", "finishedAt": job_doc["finishedAt"]}})
+            event_bus.publish(
+                "job:completed",
+                {
+                    "jobId": job_id,
+                    "label": label,
+                    "total": job_doc["total"],
+                    "succeeded": job_doc["succeeded"],
+                    "failed": job_doc["failed"],
+                },
+            )
 
     threading.Thread(target=_runner, daemon=True).start()
     return serialize_doc(job_doc)

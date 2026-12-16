@@ -22,6 +22,7 @@ from app.letterboxd.list_service import (
     search_lists,
     serialize_doc,
     start_bulk_scrape_job,
+    sync_pending_lists,
     to_soulstash_collection_entry,
 )
 from app.letterboxd.parser import extract_list_identity, parse_letterboxd_list_page, slugify
@@ -233,6 +234,11 @@ def refresh_list_endpoint(slug: str):
 @router.post("/letterboxd/sync/curated")
 def sync_curated(body: SyncCuratedRequest):
     return ensure_curated_seeds(scrape_missing=body.scrapeMissing, scrape_limit=body.limit, resolve_limit=body.resolveLimit)
+
+
+@router.post("/letterboxd/sync/pending")
+def sync_pending(body: SyncCuratedRequest):
+    return sync_pending_lists(limit=body.limit, resolve_limit=body.resolveLimit)
 
 
 @router.post("/letterboxd/sync/bulk", status_code=202)

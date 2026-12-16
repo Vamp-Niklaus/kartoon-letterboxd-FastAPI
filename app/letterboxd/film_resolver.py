@@ -142,7 +142,7 @@ def resolve_films_batch(items: list[dict], *, limit: int = 0, on_progress=None) 
         on_progress(completed, len(target_items))
 
     if missing_items:
-        workers = min(max(settings.scrape_concurrency, 8), len(missing_items))
+        workers = min(max(settings.scrape_concurrency, 4), 6, len(missing_items))
 
         def _work(item: dict) -> dict:
             slug = item["filmSlug"]

@@ -454,16 +454,16 @@ els.scrapeForm.addEventListener('submit', async (e) => {
 });
 
 async function triggerCuratedSync(limit, resolveLimit = 5) {
-  const res = await fetch('/api/letterboxd/sync/curated', {
+  const res = await fetch('/api/letterboxd/sync/pending', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scrapeMissing: true, limit, resolveLimit }),
+    body: JSON.stringify({ limit, resolveLimit }),
   }).then((r) => r.json());
   if (res.job) {
     els.sseDrawer.classList.remove('hidden');
     showToast(`Started ${resolveLimit ? 'fast ' : ''}sync job (${res.job.total} lists)`);
   } else {
-    showToast('All curated lists are already synced!');
+    showToast('All pending lists are already synced!');
   }
 }
 
@@ -487,6 +487,23 @@ function buildCollectorSnippet() {
   const allLists = [];
   let directPushOk = true;
   const parser = new DOMParser();
+
+  async function postWithRetry(path, payload) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const r = await fetch(API + path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return await r.json();
+      } catch (e) {
+        if (attempt === 3) throw e;
+        await new Promise((ok) => setTimeout(ok, 1000 * attempt));
+      }
+    }
+  }
 
   for (const d of dirs) {
     for (let p = d.start; p <= d.end; p++) {
@@ -517,17 +534,14 @@ function buildCollectorSnippet() {
       allLists.push(...pageItems);
       if (directPushOk) {
         try {
-          const r = await fetch(API + '/api/letterboxd/ingest/json', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ lists: pageItems, category: d.cat, autoScrape: true, resolveLimit: 5 })
+          // Phase 1: store all lists immediately with autoScrape=false (zero server overload!)
+          const j = await postWithRetry('/api/letterboxd/ingest/json', {
+            lists: pageItems, category: d.cat, autoScrape: false
           });
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          const j = await r.json();
-          console.log(d.cat, 'page', p, '-> pushed:', j.discovered, 'new:', j.upserted);
+          console.log(d.cat, 'page', p, '-> stored:', j.discovered, 'new:', j.upserted);
         } catch (err) {
           directPushOk = false;
-          console.warn('Direct push blocked (will download JSON at end):', err.message);
+          console.warn('Direct push failed after retries (will download JSON at end):', err.message);
         }
       } else {
         console.log(d.cat, 'page', p, '-> collected:', pageItems.length, 'total:', allLists.length);
@@ -543,7 +557,9 @@ function buildCollectorSnippet() {
     a.click();
     console.log('Downloaded letterboxd_discovered.json (' + allLists.length + ' lists). Upload it in your backend UI!');
   } else {
-    console.log('ALL DONE! Total lists:', allLists.length);
+    // Phase 2: kick off ONE bounded background scrape job for all stored pending lists
+    const job = await postWithRetry('/api/letterboxd/sync/pending', { limit: 0, resolveLimit: 5 });
+    console.log('ALL LISTS STORED (' + allLists.length + '). Started scraping job:', job);
   }
 })();`;
 }
