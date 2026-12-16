@@ -1,17 +1,16 @@
 import {
-  createLetterboxdClient,
+  createLetterboxdSDK,
   getLocalLetterboxdCookie,
   setLocalLetterboxdCookie,
-} from '/letterboxd-client.js';
+} from '/sdk/letterboxd-sdk.js';
 
-const client = createLetterboxdClient();
+const sdk = createLetterboxdSDK();
 
 const state = {
   directoryUser: '',
   q: '',
-  page: 1,
-  hasMore: false,
-  items: [],
+  curated: { page: 1, total: 0, hasMore: false, lists: [] },
+  live: { page: 1, total: 0, hasMore: false, mode: '', lists: [] },
   activeListMeta: null,
   activeListData: null,
   listPage: 1,
@@ -25,10 +24,16 @@ const els = {
   heroSearchBtn: document.getElementById('heroSearchBtn'),
   userPills: document.getElementById('userPills'),
   challengeBanner: document.getElementById('challengeBanner'),
-  resultSummary: document.getElementById('resultSummary'),
   listDetailView: document.getElementById('listDetailView'),
-  cardsGrid: document.getElementById('cardsGrid'),
-  loadMoreBtn: document.getElementById('loadMoreBtn'),
+  browseFeedView: document.getElementById('browseFeedView'),
+  liveSection: document.getElementById('liveSection'),
+  liveSummary: document.getElementById('liveSummary'),
+  liveGrid: document.getElementById('liveGrid'),
+  loadMoreLiveBtn: document.getElementById('loadMoreLiveBtn'),
+  curatedSectionTitle: document.getElementById('curatedSectionTitle'),
+  curatedSummary: document.getElementById('curatedSummary'),
+  curatedGrid: document.getElementById('curatedGrid'),
+  loadMoreCuratedBtn: document.getElementById('loadMoreCuratedBtn'),
   filmModal: document.getElementById('filmModal'),
   filmModalTitle: document.getElementById('filmModalTitle'),
   filmModalBody: document.getElementById('filmModalBody'),
@@ -61,7 +66,7 @@ function renderChallengeBanner(url, reason = 'Letterboxd verification needed') {
   els.challengeBanner.innerHTML = `
     <div>
       <strong>${esc(reason)}</strong>
-      <span style="font-size:12.5px;opacity:0.9;"> Complete verification directly on Letterboxd, then update Cookie if using a web browser.</span>
+      <span style="font-size:12.5px;opacity:0.9;"> Complete verification directly on Letterboxd, then set Cookie if on a web browser.</span>
     </div>
     <div class="row-gap">
       <a class="btn btn-sm btn-primary" href="${esc(url)}" target="_blank" rel="noreferrer">Verify on Letterboxd ↗</a>
@@ -77,7 +82,7 @@ function renderChallengeBanner(url, reason = 'Letterboxd verification needed') {
 
 async function loadUserPills() {
   try {
-    const res = await client.fetchCategories();
+    const res = await sdk.getCurators();
     const cats = res.categories || [];
     const total = cats.reduce((sum, c) => sum + (c.totalLists || 0), 0);
     els.statLists.textContent = total.toLocaleString();
@@ -93,114 +98,170 @@ async function loadUserPills() {
       ),
     ].join('');
   } catch (err) {
-    console.warn('User pills load failed:', err);
+    console.warn('Curator pills failed:', err);
   }
 }
 
-async function loadLists(reset = true) {
+function renderCardHtml(l, sectionKey, idx) {
+  const imgs = Array.isArray(l.previewImages) ? l.previewImages.slice(0, 5) : [];
+  const collageHtml = imgs.length
+    ? `<div class="collage-strip">${Array.from({ length: 5 }, (_, i) =>
+        imgs[i]
+          ? `<div class="collage-slot"><img src="${esc(imgs[i])}" alt="" loading="lazy" /></div>`
+          : `<div class="collage-slot"></div>`
+      ).join('')}</div>`
+    : '';
+
+  const countText = l.expectedCount ? `${l.expectedCount.toLocaleString()} films` : 'Collection';
+  const isLive = l.source === 'letterboxd-live';
+
+  return `
+    <article class="card" data-section="${esc(sectionKey)}" data-list-idx="${idx}">
+      ${collageHtml}
+      <h4 class="card-title">${esc(l.name)}</h4>
+      <div class="card-meta">
+        <span class="dots" style="transform:scale(0.82);"><span class="dot orange"></span><span class="dot green"></span><span class="dot blue"></span></span>
+        <span class="card-owner">@${esc(l.owner)}</span>
+        <span>· ${esc(countText)}</span>
+        ${isLive ? '<span class="badge live">Live</span>' : `<span class="badge">${esc(l.directoryUser || l.category || 'Catalog')}</span>`}
+      </div>
+      ${l.description ? `<p class="card-desc">${esc(l.description)}</p>` : ''}
+      <div class="card-foot">
+        <span class="card-slug">${esc(l.slug || l.url)}</span>
+        <span class="card-open">Open →</span>
+      </div>
+    </article>
+  `;
+}
+
+function renderSections() {
+  const isSearching = Boolean(state.q);
+  els.listDetailView.classList.add('hidden');
+  els.browseFeedView.classList.remove('hidden');
+
+  if (isSearching) {
+    els.liveSection.classList.remove('hidden');
+    els.liveSummary.textContent = state.live.lists.length
+      ? `${state.live.lists.length} results · ${state.live.mode || 'live'}`
+      : state.live.error
+        ? `Live unavailable (${state.live.error})`
+        : '0 live matches';
+
+    els.liveGrid.innerHTML = state.live.lists.length
+      ? state.live.lists.map((l, i) => renderCardHtml(l, 'live', i)).join('')
+      : `<div style="color:var(--text-muted);padding:14px;">No live Letterboxd results loaded for this query.</div>`;
+    els.loadMoreLiveBtn.classList.toggle('hidden', !state.live.hasMore);
+  } else {
+    els.liveSection.classList.add('hidden');
+  }
+
+  els.curatedSectionTitle.textContent = isSearching ? 'Curated Matches (lists-only)' : 'Curated Collections';
+  const curatedTotal = state.curated.total ? state.curated.total.toLocaleString() : state.curated.lists.length;
+  els.curatedSummary.textContent = isSearching
+    ? `${state.curated.lists.length} of ${curatedTotal} matching curated lists`
+    : `Showing ${state.curated.lists.length} of ${curatedTotal} lists${state.directoryUser ? ` · @${state.directoryUser}` : ''}`;
+
+  els.curatedGrid.innerHTML = state.curated.lists.length
+    ? state.curated.lists.map((l, i) => renderCardHtml(l, 'curated', i)).join('')
+    : `<div style="color:var(--text-muted);padding:16px;">No matching lists in curated catalog.</div>`;
+  els.loadMoreCuratedBtn.classList.toggle('hidden', !state.curated.hasMore);
+}
+
+async function runSearchOrBrowse(reset = true) {
   if (reset) {
-    state.page = 1;
-    state.items = [];
+    state.curated = { page: 1, total: 0, hasMore: false, lists: [] };
+    state.live = { page: 1, total: 0, hasMore: false, mode: '', lists: [] };
     state.activeListMeta = null;
     state.activeListData = null;
     els.listDetailView.classList.add('hidden');
-    els.cardsGrid.classList.remove('hidden');
+    els.browseFeedView.classList.remove('hidden');
     els.challengeBanner.classList.add('hidden');
-    els.cardsGrid.innerHTML = `<div style="color:var(--text-muted);padding:24px;">Loading...</div>`;
+    els.curatedGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Loading...</div>`;
+    if (state.q) {
+      els.liveSection.classList.remove('hidden');
+      els.liveGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Fetching live Letterboxd results...</div>`;
+    } else {
+      els.liveSection.classList.add('hidden');
+    }
   }
 
   els.clearSearchBtn.classList.toggle('hidden', !state.q);
   els.heroSearchBtn.disabled = true;
   els.heroSearchBtn.textContent = state.q ? 'Searching...' : 'Loading...';
-  els.loadMoreBtn.disabled = true;
 
   try {
-    const data = await client.searchHybrid(state.q, {
-      page: state.page,
+    const res = await sdk.search({
+      query: state.q,
+      page: 1,
       limit: 24,
       directoryUser: state.directoryUser,
     });
 
-    if (data.challengeRequired && data.challengeUrl) {
-      renderChallengeBanner(data.challengeUrl, `Live verification needed for "${state.q}"`);
+    state.curated = { ...res.curated, page: 1 };
+    state.live = { ...res.live, page: 1 };
+
+    if (res.live.challengeRequired && res.live.challengeUrl) {
+      renderChallengeBanner(res.live.challengeUrl, `Live verification needed for "${state.q}"`);
     }
-
-    state.items = reset ? data.lists || [] : [...state.items, ...(data.lists || [])];
-    state.hasMore = Boolean(data.hasMore);
-    const totalLabel = data.total ? data.total.toLocaleString() : state.items.length;
-    els.resultSummary.textContent = state.q
-      ? `Showing ${state.items.length} matches for "${state.q}" (${data.mode || 'hybrid'})`
-      : `Showing ${state.items.length} of ${totalLabel} lists${state.directoryUser ? ` · @${state.directoryUser}` : ''}`;
-
-    renderListsGrid();
+    renderSections();
   } catch (err) {
-    const msg = err?.message || 'Failed to load lists';
-    showToast(msg);
-    if (reset) {
-      els.cardsGrid.innerHTML = `<div class="detail-box"><p style="color:var(--danger);margin:0 0 10px 0;">${esc(msg)}</p><button type="button" class="btn btn-sm btn-primary" id="retryBtn">Retry</button></div>`;
-      document.getElementById('retryBtn')?.addEventListener('click', () => loadLists(true));
-      els.resultSummary.textContent = 'Error loading lists';
-    }
+    showToast(err?.message || 'Search failed');
   } finally {
     els.heroSearchBtn.disabled = false;
     els.heroSearchBtn.textContent = 'Search Lists';
-    els.loadMoreBtn.disabled = false;
-    els.loadMoreBtn.classList.toggle('hidden', !state.hasMore || Boolean(state.activeListMeta));
   }
 }
 
-function renderListsGrid() {
-  els.listDetailView.classList.add('hidden');
-  els.cardsGrid.classList.remove('hidden');
-
-  if (!state.items.length) {
-    els.cardsGrid.innerHTML = `<div style="color:var(--text-muted);padding:24px;">No lists found.</div>`;
-    return;
+async function loadMoreCurated() {
+  els.loadMoreCuratedBtn.disabled = true;
+  try {
+    const nextPage = state.curated.page + 1;
+    const res = await sdk.browseCatalog({
+      page: nextPage,
+      limit: 24,
+      directoryUser: state.directoryUser,
+      query: state.q,
+    });
+    state.curated = {
+      page: nextPage,
+      total: res.total,
+      hasMore: res.hasMore,
+      lists: [...state.curated.lists, ...res.lists],
+    };
+    renderSections();
+  } catch (err) {
+    showToast(err?.message || 'Failed to load more curated lists');
+  } finally {
+    els.loadMoreCuratedBtn.disabled = false;
   }
+}
 
-  els.cardsGrid.innerHTML = state.items
-    .map((l, idx) => {
-      const imgs = Array.isArray(l.previewImages) && l.previewImages.length
-        ? l.previewImages.slice(0, 5)
-        : (Array.isArray(l.movies) ? l.movies.map((m) => m.poster_path || m.posterUrl).filter(Boolean).slice(0, 5) : []);
-
-      const collageHtml = imgs.length
-        ? `<div class="collage-strip">${Array.from({ length: 5 }, (_, i) =>
-            imgs[i]
-              ? `<div class="collage-slot"><img src="${esc(imgs[i])}" alt="" loading="lazy" /></div>`
-              : `<div class="collage-slot"></div>`
-          ).join('')}</div>`
-        : '';
-
-      const countNum = l.expectedCount || l.movieCount || 0;
-      const countText = countNum ? `${countNum.toLocaleString()} films` : 'Collection';
-      const isLive = l.source === 'letterboxd-live';
-
-      return `
-        <article class="card" data-list-idx="${idx}">
-          ${collageHtml}
-          <h4 class="card-title">${esc(l.name)}</h4>
-          <div class="card-meta">
-            <span class="dots" style="transform:scale(0.82);"><span class="dot orange"></span><span class="dot green"></span><span class="dot blue"></span></span>
-            <span><strong>@${esc(l.owner || l.directoryUser || 'letterboxd')}</strong> · ${esc(countText)}</span>
-            ${isLive ? '<span class="badge live">Live</span>' : `<span class="badge">${esc(l.directoryUser || l.category || 'List')}</span>`}
-          </div>
-          ${l.description ? `<p class="card-desc">${esc(l.description)}</p>` : ''}
-          <div class="card-foot">
-            <span class="card-slug">${esc(l.slug || l.url)}</span>
-            <span style="color:var(--lb-blue);">Open →</span>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
+async function loadMoreLive() {
+  if (!state.q) return;
+  els.loadMoreLiveBtn.disabled = true;
+  try {
+    const nextPage = state.live.page + 1;
+    const res = await sdk.searchLiveOnly(state.q, { page: nextPage, limit: 24 });
+    state.live = {
+      ...res,
+      page: nextPage,
+      lists: [...state.live.lists, ...res.lists],
+    };
+    if (res.challengeRequired && res.challengeUrl) {
+      renderChallengeBanner(res.challengeUrl, `Live verification needed for "${state.q}"`);
+    }
+    renderSections();
+  } catch (err) {
+    showToast(err?.message || 'Failed to load more live results');
+  } finally {
+    els.loadMoreLiveBtn.disabled = false;
+  }
 }
 
 async function openListDetail(listMeta, page = 1) {
   state.activeListMeta = listMeta;
   state.listPage = page;
-  els.cardsGrid.classList.add('hidden');
-  els.loadMoreBtn.classList.add('hidden');
+  els.browseFeedView.classList.add('hidden');
   els.listDetailView.classList.remove('hidden');
 
   if (page === 1) {
@@ -209,7 +270,7 @@ async function openListDetail(listMeta, page = 1) {
   }
 
   try {
-    const res = await client.fetchListDynamic(listMeta.url, { page });
+    const res = await sdk.openList(listMeta.url, { page });
     if (res.challengeRequired && res.challengeUrl) {
       renderChallengeBanner(res.challengeUrl, `Verification needed to open "${listMeta.name}"`);
       if (page === 1) {
@@ -220,16 +281,16 @@ async function openListDetail(listMeta, page = 1) {
 
     if (page === 1) {
       state.activeListData = {
-        ...res,
-        title: res.title || listMeta.name,
-        owner: res.owner || listMeta.owner,
-        description: res.description || listMeta.description || '',
-        url: listMeta.url,
-        items: res.items || [],
+        ...res.list,
+        title: res.list.title || listMeta.name,
+        owner: res.list.owner || listMeta.owner,
+        description: res.list.description || listMeta.description || '',
+        items: res.films || [],
+        nextUrl: res.nextUrl,
       };
     } else if (state.activeListData) {
       const seen = new Set(state.activeListData.items.map((f) => f.filmSlug));
-      const added = (res.items || []).filter((f) => !seen.has(f.filmSlug));
+      const added = (res.films || []).filter((f) => !seen.has(f.filmSlug));
       state.activeListData.items = [...state.activeListData.items, ...added];
       state.activeListData.nextUrl = res.nextUrl;
     }
@@ -248,10 +309,10 @@ function renderListDetail() {
   els.listDetailView.innerHTML = `
     <div class="detail-box">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-        <div>
+        <div style="min-width:0;">
           <button type="button" class="btn btn-sm" id="backToListsBtn">← Back to Lists</button>
-          <h2 style="margin:12px 0 4px 0;">${esc(d.title)}</h2>
-          <div style="font-size:13px;color:var(--text-muted);">
+          <h2 style="margin:12px 0 4px 0;overflow-wrap:anywhere;">${esc(d.title)}</h2>
+          <div style="font-size:13px;color:var(--text-muted);overflow-wrap:anywhere;">
             By <strong>@${esc(d.owner)}</strong> ·
             <a href="${esc(d.url)}" target="_blank" rel="noreferrer">${esc(d.url)}</a>
           </div>
@@ -300,13 +361,14 @@ async function openFilmModal(filmSlug) {
   els.filmModalBody.innerHTML = `<div style="color:var(--text-muted);">Parsing live film metadata from Letterboxd...</div>`;
 
   try {
-    const f = await client.fetchFilmDynamic(filmSlug);
-    if (f.challengeRequired && f.challengeUrl) {
-      renderChallengeBanner(f.challengeUrl, `Verification needed for /film/${filmSlug}/`);
+    const res = await sdk.openFilm(filmSlug);
+    if (res.challengeRequired && res.challengeUrl) {
+      renderChallengeBanner(res.challengeUrl, `Verification needed for /film/${filmSlug}/`);
       els.filmModalBody.innerHTML = `<div style="color:var(--warning);">Cloudflare verification required. Complete check on Letterboxd first.</div>`;
       return;
     }
 
+    const f = res.film;
     els.filmModalTitle.textContent = `${f.title || filmSlug}${f.releaseYear ? ` (${f.releaseYear})` : ''}`;
     const fields = [
       ['slug', f.slug],
@@ -338,13 +400,13 @@ async function openFilmModal(filmSlug) {
 els.heroSearchForm.addEventListener('submit', (e) => {
   e.preventDefault();
   state.q = els.heroSearchInput.value.trim();
-  loadLists(true);
+  runSearchOrBrowse(true);
 });
 
 els.clearSearchBtn.addEventListener('click', () => {
   els.heroSearchInput.value = '';
   state.q = '';
-  loadLists(true);
+  runSearchOrBrowse(true);
 });
 
 els.userPills.addEventListener('click', (e) => {
@@ -352,18 +414,18 @@ els.userPills.addEventListener('click', (e) => {
   if (!btn) return;
   state.directoryUser = btn.dataset.user;
   loadUserPills();
-  loadLists(true);
+  runSearchOrBrowse(true);
 });
 
-els.loadMoreBtn.addEventListener('click', () => {
-  state.page += 1;
-  loadLists(false);
-});
+els.loadMoreCuratedBtn.addEventListener('click', loadMoreCurated);
+els.loadMoreLiveBtn.addEventListener('click', loadMoreLive);
 
-els.cardsGrid.addEventListener('click', (e) => {
+els.browseFeedView.addEventListener('click', (e) => {
   const card = e.target.closest('[data-list-idx]');
   if (!card) return;
-  const item = state.items[Number(card.dataset.listIdx)];
+  const sectionKey = card.dataset.section;
+  const idx = Number(card.dataset.listIdx);
+  const item = sectionKey === 'live' ? state.live.lists[idx] : state.curated.lists[idx];
   if (item) openListDetail(item, 1);
 });
 
@@ -371,9 +433,7 @@ els.listDetailView.addEventListener('click', (e) => {
   if (e.target.id === 'backToListsBtn') {
     state.activeListMeta = null;
     state.activeListData = null;
-    els.listDetailView.classList.add('hidden');
-    els.cardsGrid.classList.remove('hidden');
-    els.loadMoreBtn.classList.toggle('hidden', !state.hasMore);
+    renderSections();
     return;
   }
   if (e.target.id === 'refreshDynamicListBtn' && state.activeListMeta) {
@@ -416,4 +476,4 @@ els.clearLocalCookieBtn.addEventListener('click', () => {
 
 // Initial load
 loadUserPills();
-loadLists(true);
+runSearchOrBrowse(true);

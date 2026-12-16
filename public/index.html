@@ -45,15 +45,38 @@
 
     <div id="challengeBanner" class="challenge-banner hidden"></div>
 
-    <div class="results-bar">
-      <div id="resultSummary" class="results-summary">Loading lists-only catalog...</div>
-    </div>
-
     <div id="listDetailView" class="hidden"></div>
-    <div id="cardsGrid" class="cards-grid"></div>
 
-    <div class="load-more-wrap">
-      <button type="button" class="btn hidden" id="loadMoreBtn">Load More</button>
+    <div id="browseFeedView">
+      <!-- Live Dynamic Letterboxd Results Section (shown when searching) -->
+      <section id="liveSection" class="feed-section hidden">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="badge live">Live</span>
+            <h2 class="section-title">Letterboxd Search Results</h2>
+          </div>
+          <span id="liveSummary" class="section-sub"></span>
+        </div>
+        <div id="liveGrid" class="cards-grid"></div>
+        <div class="load-more-wrap">
+          <button type="button" class="btn btn-sm hidden" id="loadMoreLiveBtn">Load More Live Results</button>
+        </div>
+      </section>
+
+      <!-- Curated Catalog Section (`lists-only`) -->
+      <section id="curatedSection" class="feed-section">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="badge tmdb">lists-only</span>
+            <h2 id="curatedSectionTitle" class="section-title">Curated Collections</h2>
+          </div>
+          <span id="curatedSummary" class="section-sub">Loading catalog...</span>
+        </div>
+        <div id="curatedGrid" class="cards-grid"></div>
+        <div class="load-more-wrap">
+          <button type="button" class="btn btn-sm hidden" id="loadMoreCuratedBtn">Load More Curated</button>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -76,7 +99,7 @@
         <button type="button" class="btn btn-sm" id="localCookieCloseBtn">Close</button>
       </div>
       <p style="color:var(--text-muted);font-size:13px;margin:10px 0;">
-        Stored only in your browser's <code>localStorage</code>. Inside the Android APK, Letterboxd pages load natively via hidden WebView with automatic challenge overlay; in a desktop web tab you can paste <code>cf_clearance=...</code> here if prompted.
+        Stored only in your browser's <code>localStorage</code>. Inside the Android APK, Letterboxd pages load silently in hidden WebView; on desktop web you can paste <code>cf_clearance=...</code> here if prompted.
       </p>
       <div class="col-gap">
         <input id="localCookieInput" class="input" type="password" placeholder="cf_clearance=..." />

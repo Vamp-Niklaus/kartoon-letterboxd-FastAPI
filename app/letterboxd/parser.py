@@ -223,8 +223,10 @@ def parse_letterboxd_list_directory(html: str) -> dict:
         seen.add(identity["url"])
 
         name = link.get_text(strip=True) or identity["listSlug"].replace("-", " ")
-        owner_el = el.select_one(".attribution a.owner, .owner a, .name")
+        owner_el = el.select_one(".attribution a.owner, .owner a")
         owner = owner_el.get_text(strip=True) if owner_el else identity["owner"]
+        if not owner or owner == name or " " in owner:
+            owner = identity["owner"]
 
         count_el = el.select_one(".value, .film-count")
         count_txt = (count_el.get_text(" ", strip=True) if count_el else "").replace(",", "")
