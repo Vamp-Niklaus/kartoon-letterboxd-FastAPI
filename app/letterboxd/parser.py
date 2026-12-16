@@ -168,7 +168,13 @@ def parse_letterboxd_film_page(html: str, film_slug: str = "") -> dict:
     rat_match = re.search(r"([\d.]+)\s+out of\s+5", rat_raw, re.IGNORECASE)
     lb_rating = float(rat_match.group(1)) if rat_match else None
 
-    genres = [g.get_text(strip=True) for g in soup.select('#tab-genres a.text-slug[href*="/films/genre/"]') if g.get_text(strip=True)]
+    genres = []
+    seen_genres: set[str] = set()
+    for g in soup.select('a[href*="/films/genre/"]'):
+        txt = g.get_text(strip=True)
+        if txt and txt not in seen_genres:
+            seen_genres.add(txt)
+            genres.append(txt)
 
     footer_el = soup.select_one(".text-link.text-footer")
     runtime_match = re.search(r"(\d+)\s*mins?", footer_el.get_text(" ", strip=True) if footer_el else "", re.IGNORECASE)

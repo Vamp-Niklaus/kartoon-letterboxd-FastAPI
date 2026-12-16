@@ -35,6 +35,7 @@ def _fetch_tmdb_movie_metadata(tmdb_id: int) -> dict | None:
                 "vote_average": data.get("vote_average") if isinstance(data.get("vote_average"), (int, float)) else None,
                 "imdb_id": data.get("imdb_id") or "",
                 "overview": data.get("overview") or "",
+                "genres": [g.get("name") for g in (data.get("genres") or []) if isinstance(g, dict) and g.get("name")],
             }
     except Exception:
         return None
@@ -87,7 +88,7 @@ def resolve_letterboxd_film(
         "releaseYear": rel_year,
         "release_date": rel_date,
         "director": parsed.get("director") or "",
-        "genres": parsed.get("genres") or [],
+        "genres": parsed.get("genres") or (tmdb_meta.get("genres") if tmdb_meta else []) or [],
         "runtime": parsed.get("runtime"),
         "letterboxdRating": parsed.get("letterboxdRating"),
         "vote_average": vote_avg,

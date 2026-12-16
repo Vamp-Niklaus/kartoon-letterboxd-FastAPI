@@ -152,19 +152,31 @@ function renderListsGrid() {
   els.cardsGrid.innerHTML = state.items
     .map((l) => {
       const synced = l.syncStatus === 'synced' && l.movieCount > 0;
-      const countText = synced ? `${l.movieCount} films` : `${l.expectedCount || '?'} expected (pending)`;
+      const movies = Array.isArray(l.movies) ? l.movies : [];
+      const countText = synced ? `${l.movieCount} films` : `${l.expectedCount || '?'} films (pending)`;
+      const collageSlots = Array.from({ length: 5 }, (_, idx) => {
+        const m = movies[idx];
+        const img = m ? posterImgUrl(m.poster_path) : '';
+        if (img) {
+          return `<div class="collage-slot"><img src="${esc(img)}" alt="${esc(m.title || '')}" loading="lazy" /></div>`;
+        }
+        return `<div class="collage-slot empty">${idx === 2 && !synced ? '…' : ''}</div>`;
+      }).join('');
+
       return `
         <article class="card" data-list-slug="${esc(l.slug)}">
+          <div class="collage-strip">${collageSlots}</div>
           <div class="card-top">
             <h4 class="card-title">${esc(l.name)}</h4>
             <span class="badge ${synced ? 'synced' : 'pending'}">${synced ? 'Synced' : 'Pending'}</span>
           </div>
+          <div class="card-meta" style="align-items:center;">
+            <span class="dots" style="transform:scale(0.85);"><span class="dot orange"></span><span class="dot green"></span><span class="dot blue"></span></span>
+            <span><strong>@${esc(l.owner || 'letterboxd')}</strong> · ${esc(countText)}</span>
+          </div>
           <div class="card-meta">
             <span class="badge">${esc(l.category || 'List')}</span>
-            <span class="badge">@${esc(l.owner || 'letterboxd')}</span>
-            <span class="badge">${esc(countText)}</span>
           </div>
-          ${l.description ? `<div class="card-desc">${esc(l.description)}</div>` : ''}
           <div class="card-foot">
             <span>${esc(l.slug)}</span>
             <span>${l.lastSyncedAt ? new Date(l.lastSyncedAt).toLocaleDateString() : 'Click to scrape'}</span>
@@ -258,7 +270,7 @@ function renderListDetail() {
         </div>
       </div>
 
-      ${l.banner ? `<img class="detail-banner" src="${esc(l.banner)}" alt="banner" style="margin-top:14px;" />` : ''}
+      ${l.banner ? `<div class="detail-hero" style="margin-top:14px;"><img class="detail-banner" src="${esc(l.banner)}" alt="banner" /><div class="detail-hero-fade"></div></div>` : ''}
       ${l.description ? `<p style="color:var(--text-muted);margin:12px 0 0 0;">${esc(l.description)}</p>` : ''}
 
       <div class="meta-table">
