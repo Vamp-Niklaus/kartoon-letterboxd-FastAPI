@@ -612,13 +612,14 @@ function buildCollectorSnippet() {
     { user: 'oscars', base: '/oscars/lists/', start: 1, end: 6, cat: 'Award Winners' },
     { user: 'festival_cannes', base: '/festival_cannes/lists/', start: 1, end: 2, cat: 'Award Winners' },
     { user: 'bafta', base: '/bafta/lists/', start: 1, end: 20, cat: 'Award Winners' },
-    { user: 'edd_gosbender', base: '/edd_gosbender/lists/', start: 1, end: 20, cat: 'Award Winners' },
+    { user: 'edd_gosbender', base: '/edd_gosbender/lists/', start: 1, end: 30, cat: 'Award Winners' },
     { user: 'steffensneil11', base: '/steffensneil11/lists/', start: 1, end: 20, cat: 'Award Winners' },
-    { user: '000_leo', base: '/000_leo/lists/', start: 1, end: 30, cat: 'Award Winners' }
+    { user: '000_leo', base: '/000_leo/lists/', start: 1, end: 50, cat: 'Award Winners' }
   ];
   const allLists = [];
   let directPushOk = true;
   const parser = new DOMParser();
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
   async function postWithRetry(path, payload) {
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -632,12 +633,14 @@ function buildCollectorSnippet() {
         return await r.json();
       } catch (e) {
         if (attempt === 3) throw e;
-        await new Promise((ok) => setTimeout(ok, 1000 * attempt));
+        await sleep(1200 * attempt);
       }
     }
   }
 
+  // STAGE 1: Collect list links + 5 card poster images for every user into collection "lists-only"
   for (const d of dirs) {
+    let userCount = 0;
     for (let p = d.start; p <= d.end; p++) {
       const url = p === 1 ? d.base : d.base + 'page/' + p + '/';
       const resp = await fetch(url);
@@ -646,12 +649,12 @@ function buildCollectorSnippet() {
       const pageItems = [];
       const seen = new Set();
       doc.querySelectorAll('section.list-set, article.list-summary, li.list-summary').forEach((el) => {
-        const a = el.querySelector('h2 a[href*="/list/"], a.list-link[href*="/list/"], a[href*="/list/"]');
+        const a = el.querySelector('h2 a[href*="/list/"], h3 a[href*="/list/"], a.list-link[href*="/list/"], a[href*="/list/"]');
         if (!a) return;
         const absUrl = new URL(a.getAttribute('href'), 'https://letterboxd.com').href;
         if (seen.has(absUrl)) return;
         seen.add(absUrl);
-        const ownerEl = el.querySelector('.attribution a.owner, .owner a, .name');
+        const ownerEl = el.querySelector('.attribution a.owner, a.owner, .owner a, .name');
         const cntTxt = (el.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '');
         const m = cntTxt.match(/(\\d+)/);
         const descEl = el.querySelector('.body-text, .list-description');
@@ -659,7 +662,8 @@ function buildCollectorSnippet() {
         const previewPosters = [];
         el.querySelectorAll('.poster-list img, .film-poster img, img').forEach((img) => {
           if (previewImages.length >= 5) return;
-          const src = (img.getAttribute('src') || img.getAttribute('data-src') || '').trim();
+          const srcsetUrl = (img.getAttribute('srcset') || '').split(',')[0]?.trim().split(' ')[0] || '';
+          const src = (img.getAttribute('src') || img.getAttribute('data-src') || srcsetUrl || '').trim();
           if (!src || src.includes('empty-poster') || src.includes('avatar') || src.includes('/static/')) return;
           if (previewImages.includes(src)) return;
           previewImages.push(src);
@@ -685,31 +689,38 @@ function buildCollectorSnippet() {
       });
       if (!pageItems.length) break;
       allLists.push(...pageItems);
+      userCount += pageItems.length;
       if (directPushOk) {
         try {
           const j = await postWithRetry('/api/letterboxd/lists-only/ingest', {
             items: pageItems, directoryUser: d.user, category: d.cat, sourceUrl: 'https://letterboxd.com' + url
           });
-          console.log(d.user, 'page', p, '-> lists-only stored:', j.discovered, 'new:', j.upserted, 'totalStored:', j.totalStored);
+          console.log('[lists-only]', d.user, 'p' + p, '-> items:', j.discovered, 'new:', j.upserted, 'dbTotal:', j.totalStored);
+          await sleep(120);
         } catch (err) {
           directPushOk = false;
-          console.warn('Direct push failed after retries (will download JSON at end):', err.message);
+          console.warn('Direct push paused (will download JSON at end):', err.message);
         }
       } else {
-        console.log(d.user, 'page', p, '-> collected:', pageItems.length, 'total:', allLists.length);
+        console.log('[collected]', d.user, 'p' + p, '-> items:', pageItems.length, 'runningTotal:', allLists.length);
       }
       if (!doc.querySelector('a.next')) break;
     }
+    console.log('=== Finished user:', d.user, 'lists found:', userCount, '===');
   }
+
+  // STAGE 2: Once ALL lists-only are stored, populate every list into letterboxd_lists + letterboxd_films
   if (!directPushOk && allLists.length) {
     const blob = new Blob([JSON.stringify(allLists, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'letterboxd_lists_only.json';
     a.click();
-    console.log('Downloaded letterboxd_lists_only.json (' + allLists.length + ' lists). Upload it via /api/letterboxd/lists-only/ingest!');
+    console.log('Downloaded letterboxd_lists_only.json (' + allLists.length + ' lists). Upload it in your UI to save into lists-only!');
   } else {
-    console.log('ALL LISTS-ONLY STORED (' + allLists.length + ') into MongoDB collection lists-only!');
+    console.log('STAGE 1 COMPLETE (' + allLists.length + ' lists in lists-only). Starting Stage 2 populate...');
+    const popRes = await postWithRetry('/api/letterboxd/lists-only/populate', { limit: 0, resolveLimit: 5 });
+    console.log('STAGE 2 POPULATE STARTED:', popRes);
   }
 })();`;
 }
