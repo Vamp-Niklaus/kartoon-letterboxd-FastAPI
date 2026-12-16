@@ -264,38 +264,38 @@ def start_bulk_scrape_job(
             event_bus.publish("job:started", {"jobId": job_id, "label": label, "total": len(targets)})
             workers = min(2, max(1, len(targets)))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_scrape_one, t): t for t in targets}
-            for fut in as_completed(futures):
-                t = futures[fut]
-                url = t if isinstance(t, str) else t["url"]
-                try:
-                    fut.result()
+                futures = {pool.submit(_scrape_one, t): t for t in targets}
+                for fut in as_completed(futures):
+                    t = futures[fut]
+                    url = t if isinstance(t, str) else t["url"]
+                    try:
+                        fut.result()
+                        with lock:
+                            job_doc["succeeded"] += 1
+                    except Exception as exc:
+                        with lock:
+                            job_doc["failed"] += 1
+                            job_doc["errors"].append({"url": url, "error": str(exc)})
                     with lock:
-                        job_doc["succeeded"] += 1
-                except Exception as exc:
-                    with lock:
-                        job_doc["failed"] += 1
-                        job_doc["errors"].append({"url": url, "error": str(exc)})
-                with lock:
-                    job_doc["completed"] += 1
-                    snap = {
-                        "completed": job_doc["completed"],
-                        "succeeded": job_doc["succeeded"],
-                        "failed": job_doc["failed"],
-                        "errors": job_doc["errors"][-20:],
-                    }
-                if snap["completed"] % 2 == 0 or snap["completed"] == job_doc["total"]:
-                    jobs_col.update_one({"jobId": job_id}, {"$set": snap})
-                event_bus.publish(
-                    "job:progress",
-                    {
-                        "jobId": job_id,
-                        "completed": snap["completed"],
-                        "total": job_doc["total"],
-                        "succeeded": snap["succeeded"],
-                        "failed": snap["failed"],
-                    },
-                )
+                        job_doc["completed"] += 1
+                        snap = {
+                            "completed": job_doc["completed"],
+                            "succeeded": job_doc["succeeded"],
+                            "failed": job_doc["failed"],
+                            "errors": job_doc["errors"][-20:],
+                        }
+                    if snap["completed"] % 2 == 0 or snap["completed"] == job_doc["total"]:
+                        jobs_col.update_one({"jobId": job_id}, {"$set": snap})
+                    event_bus.publish(
+                        "job:progress",
+                        {
+                            "jobId": job_id,
+                            "completed": snap["completed"],
+                            "total": job_doc["total"],
+                            "succeeded": snap["succeeded"],
+                            "failed": snap["failed"],
+                        },
+                    )
 
             job_doc["status"] = "completed"
             job_doc["finishedAt"] = datetime.now(timezone.utc)
