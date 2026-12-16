@@ -504,7 +504,16 @@ def crawl_directory_pages(
     }
 
 
-def search_lists(*, q: str = "", category: str = "", page: int = 1, limit: int = 20, live: bool = False) -> dict:
+def search_lists(
+    *,
+    q: str = "",
+    category: str = "",
+    page: int = 1,
+    limit: int = 20,
+    live: bool = False,
+    cookie_override: str = "",
+    user_agent_override: str = "",
+) -> dict:
     lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
     clean_q = (q or "").strip()
     offset = (page - 1) * limit
@@ -516,7 +525,11 @@ def search_lists(*, q: str = "", category: str = "", page: int = 1, limit: int =
     if live and clean_q:
         search_url = f"https://letterboxd.com/search/lists/{clean_q}/page/{page}/"
         try:
-            html, _, _ = fetch_letterboxd_html(search_url)
+            html, _, _ = fetch_letterboxd_html(
+                search_url,
+                cookie_override=cookie_override,
+                user_agent_override=user_agent_override,
+            )
             ingested = ingest_directory_html(html, category=f"Search: {clean_q}")
             live_discovered = ingested["lists"]
             live_has_next = bool(ingested["nextUrl"])

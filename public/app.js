@@ -1,4 +1,8 @@
-import { createLetterboxdClient } from '/client/letterboxd-client.js';
+import {
+  createLetterboxdClient,
+  getLocalLetterboxdCookie,
+  setLocalLetterboxdCookie,
+} from '/client/letterboxd-client.js';
 
 const client = createLetterboxdClient('');
 
@@ -20,6 +24,17 @@ const els = {
   statFilms: document.getElementById('statFilms'),
   searchInput: document.getElementById('searchInput'),
   liveSearchToggle: document.getElementById('liveSearchToggle'),
+  heroSearchForm: document.getElementById('heroSearchForm'),
+  heroSearchInput: document.getElementById('heroSearchInput'),
+  liveClientSearchToggle: document.getElementById('liveClientSearchToggle'),
+  heroSearchBtn: document.getElementById('heroSearchBtn'),
+  localCookieBtn: document.getElementById('localCookieBtn'),
+  localCookieModal: document.getElementById('localCookieModal'),
+  localCookieCloseBtn: document.getElementById('localCookieCloseBtn'),
+  localCookieInput: document.getElementById('localCookieInput'),
+  saveLocalCookieBtn: document.getElementById('saveLocalCookieBtn'),
+  clearLocalCookieBtn: document.getElementById('clearLocalCookieBtn'),
+  challengeBanner: document.getElementById('challengeBanner'),
   categoryList: document.getElementById('categoryList'),
   scrapeForm: document.getElementById('scrapeForm'),
   scrapeUrlInput: document.getElementById('scrapeUrlInput'),
@@ -116,20 +131,46 @@ async function loadItems(reset = true) {
   if (reset) {
     state.page = 1;
     state.items = [];
+    els.challengeBanner.classList.add('hidden');
   }
 
   if (state.tab === 'lists') {
-    const params = new URLSearchParams({
-      page: String(state.page),
-      limit: '24',
-      q: state.q,
-      category: state.category,
-      live: String(els.liveSearchToggle.checked),
-    });
-    const data = await fetch(`/api/letterboxd/lists?${params}`).then((r) => r.json());
+    const useLive = Boolean(state.q && (els.liveClientSearchToggle?.checked || els.liveSearchToggle?.checked));
+    let data;
+    if (useLive) {
+      data = await client.searchLiveLetterboxd(state.q, { page: state.page, limit: 24 });
+      if (data.challengeRequired) {
+        els.challengeBanner.innerHTML = `
+          <div>
+            <strong>Letterboxd verification needed for live search "${esc(state.q)}".</strong>
+            <span style="font-size:12.5px;opacity:0.9;"> Complete the check directly on Letterboxd, then update your Local Cookie or inspect stored matches below.</span>
+          </div>
+          <div class="row-gap">
+            <a class="btn btn-sm btn-primary" href="${esc(data.challengeUrl)}" target="_blank" rel="noreferrer">Verify on Letterboxd ↗</a>
+            <button type="button" class="btn btn-sm" id="bannerOpenCookieBtn">Set Local Cookie</button>
+          </div>
+        `;
+        els.challengeBanner.classList.remove('hidden');
+        document.getElementById('bannerOpenCookieBtn')?.addEventListener('click', () => {
+          els.localCookieInput.value = getLocalLetterboxdCookie();
+          els.localCookieModal.classList.remove('hidden');
+        });
+      }
+    } else {
+      const params = new URLSearchParams({
+        page: String(state.page),
+        limit: '24',
+        q: state.q,
+        category: state.category,
+        live: 'false',
+      });
+      data = await fetch(`/api/letterboxd/lists?${params}`).then((r) => r.json());
+    }
+
     state.items = reset ? data.lists || [] : [...state.items, ...(data.lists || [])];
     state.hasMore = Boolean(data.hasMore);
-    els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? 0} lists${data.liveSearchBlocked ? ' (Live Letterboxd search gated by Cloudflare; showing DB)' : ''}`;
+    const modeNote = data.mode ? ` · mode: ${data.mode}` : '';
+    els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? state.items.length} lists${modeNote}`;
     renderListsGrid();
   } else {
     const params = new URLSearchParams({
@@ -171,7 +212,7 @@ function renderListsGrid() {
       }).join('');
 
       return `
-        <article class="card" data-list-slug="${esc(l.slug)}">
+        <article class="card" data-list-slug="${esc(l.slug)}" data-list-url="${esc(l.url || '')}">
           <div class="collage-strip">${collageSlots}</div>
           <div class="card-top">
             <h4 class="card-title">${esc(l.name)}</h4>
@@ -223,15 +264,21 @@ function renderFilmsCacheGrid() {
     .join('');
 }
 
-async function openListDetail(slug) {
+async function openListDetail(slug, fallbackUrl = '') {
   els.cardsGrid.classList.add('hidden');
   els.loadMoreBtn.classList.add('hidden');
   els.listDetailView.classList.remove('hidden');
   els.listDetailView.innerHTML = `<div class="detail-box">Loading / syncing <code>${esc(slug)}</code> in real time...</div>`;
 
   try {
-    const doc = await fetch(`/api/letterboxd/lists/${encodeURIComponent(slug)}`).then((r) => r.json());
-    if (doc.error) throw new Error(doc.error);
+    const res = await fetch(`/api/letterboxd/lists/${encodeURIComponent(slug)}`);
+    let doc = await res.json();
+    if (res.status === 404 && fallbackUrl) {
+      const scraped = await client.scrapeOrRefreshList(fallbackUrl, { category: 'Live Letterboxd Search', resolveLimit: 5 });
+      doc = scraped.list;
+    } else if (doc.error || doc.detail) {
+      throw new Error(doc.error || doc.detail);
+    }
     state.activeList = doc;
     state.rawListJson = false;
     renderListDetail();
@@ -354,10 +401,40 @@ function renderFilmModal(f) {
 }
 
 // Event Listeners
+els.heroSearchForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  state.q = els.heroSearchInput.value.trim();
+  els.searchInput.value = state.q;
+  state.tab = 'lists';
+  els.tabListsBtn.classList.add('active');
+  els.tabFilmsBtn.classList.remove('active');
+  loadItems(true);
+});
+
+els.localCookieBtn.addEventListener('click', () => {
+  els.localCookieInput.value = getLocalLetterboxdCookie();
+  els.localCookieModal.classList.remove('hidden');
+});
+els.localCookieCloseBtn.addEventListener('click', () => els.localCookieModal.classList.add('hidden'));
+els.localCookieModal.addEventListener('click', (e) => {
+  if (e.target === els.localCookieModal) els.localCookieModal.classList.add('hidden');
+});
+els.saveLocalCookieBtn.addEventListener('click', () => {
+  setLocalLetterboxdCookie(els.localCookieInput.value);
+  els.localCookieModal.classList.add('hidden');
+  showToast('Saved local cookie in browser');
+});
+els.clearLocalCookieBtn.addEventListener('click', () => {
+  setLocalLetterboxdCookie('');
+  els.localCookieInput.value = '';
+  showToast('Cleared local cookie');
+});
+
 els.searchInput.addEventListener('input', () => {
   clearTimeout(els.searchInput._t);
   els.searchInput._t = setTimeout(() => {
     state.q = els.searchInput.value.trim();
+    els.heroSearchInput.value = state.q;
     loadItems(true);
   }, 260);
 });
@@ -394,7 +471,7 @@ els.loadMoreBtn.addEventListener('click', () => {
 
 els.cardsGrid.addEventListener('click', (e) => {
   const listCard = e.target.closest('[data-list-slug]');
-  if (listCard) return openListDetail(listCard.dataset.listSlug);
+  if (listCard) return openListDetail(listCard.dataset.listSlug, listCard.dataset.listUrl || '');
   const filmCard = e.target.closest('[data-film-slug]');
   if (filmCard) return openFilmModal(filmCard.dataset.filmSlug);
 });

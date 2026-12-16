@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -179,8 +179,18 @@ def list_collections(
     q: str = "",
     category: str = "",
     live: bool = False,
+    x_letterboxd_cookie: str = Header(default=""),
+    x_letterboxd_ua: str = Header(default=""),
 ):
-    return search_lists(q=q, category=category, page=page, limit=limit, live=live)
+    return search_lists(
+        q=q,
+        category=category,
+        page=page,
+        limit=limit,
+        live=live,
+        cookie_override=x_letterboxd_cookie,
+        user_agent_override=x_letterboxd_ua,
+    )
 
 
 @router.get("/letterboxd/search")
@@ -190,9 +200,18 @@ def search_collections(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=50),
     live: bool = True,
+    x_letterboxd_cookie: str = Header(default=""),
+    x_letterboxd_ua: str = Header(default=""),
 ):
     term = (q or query or "").strip()
-    return search_lists(q=term, page=page, limit=limit, live=live)
+    return search_lists(
+        q=term,
+        page=page,
+        limit=limit,
+        live=live,
+        cookie_override=x_letterboxd_cookie,
+        user_agent_override=x_letterboxd_ua,
+    )
 
 
 @router.get("/letterboxd/lists/{slug}")

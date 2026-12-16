@@ -214,6 +214,59 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 /* Main Content */
 .main { padding: 22px 26px; min-width: 0; }
 
+.hero-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(255,128,0,0.08), rgba(0,224,84,0.07), rgba(64,188,244,0.09));
+  border: 1px solid var(--border-strong);
+  flex-wrap: wrap;
+}
+.hero-search-input {
+  flex: 1;
+  min-width: 220px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: rgba(10, 13, 18, 0.85);
+  color: var(--text);
+  font-size: 14.5px;
+  outline: none;
+}
+.hero-search-input:focus { border-color: var(--lb-blue); box-shadow: 0 0 0 3px rgba(64, 188, 244, 0.14); }
+.btn-search-glow {
+  padding: 10px 20px;
+  border-radius: 10px;
+  border: none;
+  background: linear-gradient(135deg, var(--lb-orange), var(--lb-green), var(--lb-blue));
+  color: #061016;
+  font-weight: 800;
+  font-size: 13.5px;
+  cursor: pointer;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 20px rgba(0, 224, 84, 0.22);
+  transition: transform 0.12s, filter 0.15s;
+}
+.btn-search-glow:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.btn-search-glow:active { transform: scale(0.98); }
+
+.challenge-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+  flex-wrap: wrap;
+}
+
 .tabs {
   display: flex;
   align-items: center;

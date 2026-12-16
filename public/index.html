@@ -100,6 +100,18 @@
     </aside>
 
     <main class="main">
+      <form id="heroSearchForm" class="hero-search">
+        <input id="heroSearchInput" class="hero-search-input" type="search" placeholder="Search collections (e.g. horror, a24, scorsese, criterion)..." />
+        <label class="checkbox-row" style="padding:0 6px;">
+          <input type="checkbox" id="liveClientSearchToggle" checked />
+          <span>Live Letterboxd Search</span>
+        </label>
+        <button type="button" class="btn btn-sm" id="localCookieBtn" title="Store your personal cf_clearance cookie locally in your browser">Local Cookie</button>
+        <button type="submit" class="btn-search-glow" id="heroSearchBtn">Search Lists</button>
+      </form>
+
+      <div id="challengeBanner" class="challenge-banner hidden"></div>
+
       <div class="tabs">
         <div class="tab-group">
           <button type="button" class="tab-btn active" id="tabListsBtn">Collections & Lists</button>
@@ -147,6 +159,26 @@
           Upload letterboxd_discovered.json
           <input type="file" id="uploadDiscoveredInput" accept=".json,application/json" style="display:none;" />
         </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Cookie Modal -->
+  <div id="localCookieModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:520px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <h2 style="margin:0;font-size:18px;">Your Local Browser Cookie</h2>
+        <button type="button" class="btn btn-sm" id="localCookieCloseBtn">Close</button>
+      </div>
+      <p style="color:var(--text-muted);font-size:13px;margin:10px 0;">
+        Stored only in your browser's <code>localStorage</code> (never saved to the server DB). If Letterboxd asks for Cloudflare verification during live search, open Letterboxd to verify and paste your <code>cf_clearance=...</code> cookie here.
+      </p>
+      <div class="col-gap">
+        <input id="localCookieInput" class="input" type="password" placeholder="cf_clearance=..." />
+        <div class="row-gap">
+          <button type="button" class="btn btn-primary btn-sm" id="saveLocalCookieBtn">Save in Browser</button>
+          <button type="button" class="btn btn-sm" id="clearLocalCookieBtn">Clear</button>
+        </div>
       </div>
     </div>
   </div>
