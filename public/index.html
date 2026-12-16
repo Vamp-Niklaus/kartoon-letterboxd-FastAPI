@@ -62,10 +62,13 @@
       </div>
 
       <div class="panel-block">
-        <h3>Bulk Sync Curated</h3>
-        <div class="row-gap">
-          <button type="button" class="btn btn-sm" id="sync5Btn">Sync Next 5</button>
-          <button type="button" class="btn btn-sm" id="syncAllBtn">Sync All Pending</button>
+        <h3>Fast Bulk Sync (Lists + 5 Posters)</h3>
+        <div class="col-gap">
+          <div class="row-gap">
+            <button type="button" class="btn btn-sm" id="sync5Btn">Fast Sync 5</button>
+            <button type="button" class="btn btn-primary btn-sm" id="syncAllBtn">Fast Sync All</button>
+          </div>
+          <button type="button" class="btn btn-sm" id="syncFullBtn">Full Metadata Sync (All Films)</button>
         </div>
       </div>
 
@@ -79,7 +82,10 @@
             <option value="https://letterboxd.com/festival_cannes/lists/|1|2|Award Winners">Cannes Lists (1..2)</option>
           </select>
           <input id="dirCookieInput" class="input" type="password" placeholder="Optional cf_clearance cookie" />
-          <button type="submit" class="btn btn-sm" id="dirCrawlBtn">Crawl & Scrape All</button>
+          <div class="row-gap">
+            <button type="submit" class="btn btn-sm" id="dirCrawlBtn" style="flex:1;">Crawl Server</button>
+            <button type="button" class="btn btn-sm" id="openCollectorBtn">Browser Script</button>
+          </div>
         </form>
       </div>
 
@@ -121,6 +127,24 @@
         </div>
       </div>
       <div id="filmModalBody" style="margin-top:14px;"></div>
+    </div>
+  </div>
+
+  <!-- Browser Directory Collector Modal -->
+  <div id="collectorModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <h2 style="margin:0;font-size:18px;">Browser Directory Collector (All 136 Pages)</h2>
+        <button type="button" class="btn btn-sm" id="collectorCloseBtn">Close</button>
+      </div>
+      <p style="color:var(--text-muted);font-size:13px;margin:10px 0;">
+        Letterboxd protects directory index pages (<code>/official/lists/</code>, <code>/crew/lists/</code>, <code>/oscars/lists/</code>, <code>/festival_cannes/lists/</code>) with Cloudflare.
+        Open <strong>https://letterboxd.com</strong> in Chrome, press <strong>F12 → Console</strong>, and run this snippet to stream all discovered lists straight into your backend &amp; MongoDB (with auto-scraping):
+      </p>
+      <pre class="json-box" id="collectorCode" style="max-height:280px;"></pre>
+      <div class="row-gap" style="margin-top:12px;">
+        <button type="button" class="btn btn-primary btn-sm" id="copyCollectorBtn">Copy Console Snippet</button>
+      </div>
     </div>
   </div>
 

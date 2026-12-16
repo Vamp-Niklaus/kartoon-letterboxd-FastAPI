@@ -11,6 +11,13 @@ class CloudflareBlockedError(Exception):
         self.is_cloudflare_blocked = True
 
 
+_shared_client = httpx.Client(
+    follow_redirects=True,
+    timeout=15.0,
+    limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+)
+
+
 def fetch_letterboxd_html(
     url: str,
     *,
@@ -27,13 +34,12 @@ def fetch_letterboxd_html(
     if cookie:
         headers["Cookie"] = cookie
 
-    with httpx.Client(follow_redirects=True, timeout=timeout_sec) as client:
-        res = client.get(url, headers=headers)
-        cf_mitigated = res.headers.get("cf-mitigated")
-        if res.status_code == 403 and cf_mitigated == "challenge":
-            raise CloudflareBlockedError(url, res.status_code)
-        text = res.text
-        if res.status_code == 403 and ("Just a moment..." in text or "cf-turnstile" in text):
-            raise CloudflareBlockedError(url, res.status_code)
-        res.raise_for_status()
-        return text, str(res.url), res.status_code
+    res = _shared_client.get(url, headers=headers, timeout=timeout_sec)
+    cf_mitigated = res.headers.get("cf-mitigated")
+    if res.status_code == 403 and cf_mitigated == "challenge":
+        raise CloudflareBlockedError(url, res.status_code)
+    text = res.text
+    if res.status_code == 403 and ("Just a moment..." in text or "cf-turnstile" in text):
+        raise CloudflareBlockedError(url, res.status_code)
+    res.raise_for_status()
+    return text, str(res.url), res.status_code

@@ -2,6 +2,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from pymongo import ASCENDING, DESCENDING
@@ -41,6 +42,7 @@ def scrape_and_store_list(
     category: str = "",
     name_override: str = "",
     resolve_films: bool = True,
+    resolve_limit: int = 0,
     max_pages: int = 100,
 ) -> dict:
     identity = extract_list_identity(raw_url)
@@ -88,8 +90,6 @@ def scrape_and_store_list(
         )
 
         current_url = parsed["nextUrl"]
-        if current_url and settings.scrape_delay_ms > 0:
-            time.sleep(settings.scrape_delay_ms / 1000.0)
 
     if resolve_films and raw_items:
         def _on_prog(done: int, total: int):
@@ -99,7 +99,7 @@ def scrape_and_store_list(
                     {"slug": identity["slug"], "stage": "films", "resolved": done, "total": total},
                 )
 
-        resolved_batch = resolve_films_batch(raw_items, on_progress=_on_prog)
+        resolved_batch = resolve_films_batch(raw_items, limit=resolve_limit, on_progress=_on_prog)
         movies = [to_soulstash_movie_item(b["item"], b["resolved"]) for b in resolved_batch]
     else:
         movies = [to_soulstash_movie_item(item, None) for item in raw_items]
@@ -149,7 +149,7 @@ def scrape_and_store_list(
     return {"list": serialize_doc(doc), "diff": diff}
 
 
-def ensure_curated_seeds(*, scrape_missing: bool = False, scrape_limit: int = 0) -> dict:
+def ensure_curated_seeds(*, scrape_missing: bool = False, scrape_limit: int = 0, resolve_limit: int = 0) -> dict:
     lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
     now = datetime.now(timezone.utc)
     inserted = 0
@@ -196,7 +196,7 @@ def ensure_curated_seeds(*, scrape_missing: bool = False, scrape_limit: int = 0)
             cursor = cursor.limit(scrape_limit)
         targets = list(cursor)
         if targets:
-            job = start_bulk_scrape_job(targets, label="curated-seed-sync")
+            job = start_bulk_scrape_job(targets, label="curated-seed-sync", resolve_limit=resolve_limit)
 
     return {"totalCurated": len(CURATED_LETTERBOXD_LISTS), "inserted": inserted, "job": job}
 
@@ -206,6 +206,7 @@ def start_bulk_scrape_job(
     *,
     label: str = "bulk-scrape",
     resolve_films: bool = True,
+    resolve_limit: int = 0,
     max_pages: int = 100,
 ) -> dict:
     job_id = str(uuid.uuid4())
@@ -224,41 +225,58 @@ def start_bulk_scrape_job(
         "finishedAt": None,
     }
     jobs_col.insert_one(dict(job_doc))
+    lock = threading.Lock()
+
+    def _scrape_one(target):
+        url = target if isinstance(target, str) else target["url"]
+        cat = "" if isinstance(target, str) else target.get("category", "")
+        name = "" if isinstance(target, str) else target.get("name", "")
+        scrape_and_store_list(
+            url,
+            category=cat,
+            name_override=name,
+            resolve_films=resolve_films,
+            resolve_limit=resolve_limit,
+            max_pages=max_pages,
+        )
+        return url
 
     def _runner():
         event_bus.publish("job:started", {"jobId": job_id, "label": label, "total": len(targets)})
-        for target in targets:
-            url = target if isinstance(target, str) else target["url"]
-            cat = "" if isinstance(target, str) else target.get("category", "")
-            name = "" if isinstance(target, str) else target.get("name", "")
-            try:
-                scrape_and_store_list(url, category=cat, name_override=name, resolve_films=resolve_films, max_pages=max_pages)
-                job_doc["succeeded"] += 1
-            except Exception as exc:
-                job_doc["failed"] += 1
-                job_doc["errors"].append({"url": url, "error": str(exc)})
-            job_doc["completed"] += 1
-            jobs_col.update_one(
-                {"jobId": job_id},
-                {
-                    "$set": {
+        workers = min(5, max(1, len(targets)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_scrape_one, t): t for t in targets}
+            for fut in as_completed(futures):
+                t = futures[fut]
+                url = t if isinstance(t, str) else t["url"]
+                try:
+                    fut.result()
+                    with lock:
+                        job_doc["succeeded"] += 1
+                except Exception as exc:
+                    with lock:
+                        job_doc["failed"] += 1
+                        job_doc["errors"].append({"url": url, "error": str(exc)})
+                with lock:
+                    job_doc["completed"] += 1
+                    snap = {
                         "completed": job_doc["completed"],
                         "succeeded": job_doc["succeeded"],
                         "failed": job_doc["failed"],
                         "errors": job_doc["errors"][-20:],
                     }
-                },
-            )
-            event_bus.publish(
-                "job:progress",
-                {
-                    "jobId": job_id,
-                    "completed": job_doc["completed"],
-                    "total": job_doc["total"],
-                    "succeeded": job_doc["succeeded"],
-                    "failed": job_doc["failed"],
-                },
-            )
+                if snap["completed"] % 2 == 0 or snap["completed"] == job_doc["total"]:
+                    jobs_col.update_one({"jobId": job_id}, {"$set": snap})
+                event_bus.publish(
+                    "job:progress",
+                    {
+                        "jobId": job_id,
+                        "completed": snap["completed"],
+                        "total": job_doc["total"],
+                        "succeeded": snap["succeeded"],
+                        "failed": snap["failed"],
+                    },
+                )
 
         job_doc["status"] = "completed"
         job_doc["finishedAt"] = datetime.now(timezone.utc)
@@ -278,7 +296,7 @@ def start_bulk_scrape_job(
     return serialize_doc(job_doc)
 
 
-def ingest_directory_html(html: str, *, category: str = "Discovered Lists", auto_scrape: bool = False) -> dict:
+def ingest_directory_html(html: str, *, category: str = "Discovered Lists", auto_scrape: bool = False, resolve_limit: int = 5) -> dict:
     parsed = parse_letterboxd_list_directory(html)
     lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
     now = datetime.now(timezone.utc)
@@ -319,7 +337,7 @@ def ingest_directory_html(html: str, *, category: str = "Discovered Lists", auto
         if auto_scrape:
             to_scrape.append({"url": item["url"], "category": category, "name": item["name"]})
 
-    job = start_bulk_scrape_job(to_scrape, label=f"ingest-{slugify(category)}") if (auto_scrape and to_scrape) else None
+    job = start_bulk_scrape_job(to_scrape, label=f"ingest-{slugify(category)}", resolve_limit=resolve_limit) if (auto_scrape and to_scrape) else None
     return {
         "discovered": len(parsed["results"]),
         "upserted": upserted,
@@ -336,12 +354,13 @@ def crawl_directory_pages(
     end_page: int = 10,
     category: str = "Directory Lists",
     auto_scrape: bool = True,
+    resolve_limit: int = 5,
     cookie_override: str = "",
     user_agent_override: str = "",
 ) -> dict:
     """
     Walks directory pages (e.g. https://letterboxd.com/official/lists/page/1/ .. page/45/),
-    discovers every collection, stores them in MongoDB, and optionally queues full film scraping.
+    discovers every collection, stores them in MongoDB, and optionally queues fast scraping.
     """
     clean_base = base_url.rstrip("/")
     clean_base = re.sub(r"/page/\d+$", "", clean_base, flags=re.IGNORECASE) + "/"
@@ -384,12 +403,10 @@ def crawl_directory_pages(
 
         if not ing["nextUrl"] or ing["discovered"] == 0:
             break
-        if settings.scrape_delay_ms > 0:
-            time.sleep(settings.scrape_delay_ms / 1000.0)
 
     job = None
     if auto_scrape and discovered_targets:
-        job = start_bulk_scrape_job(discovered_targets, label=f"directory-{slugify(category)}")
+        job = start_bulk_scrape_job(discovered_targets, label=f"directory-{slugify(category)}", resolve_limit=resolve_limit)
 
     return {
         "baseUrl": clean_base,

@@ -33,18 +33,21 @@ class ScrapeListRequest(BaseModel):
     category: str = ""
     name: str = ""
     resolveFilms: bool = True
+    resolveLimit: int = 0
     maxPages: int = 100
 
 
 class SyncCuratedRequest(BaseModel):
     scrapeMissing: bool = True
-    limit: int = 10
+    limit: int = 0
+    resolveLimit: int = 5
 
 
 class BulkSyncRequest(BaseModel):
     urls: list = Field(default_factory=list)
     label: str = "manual-bulk"
     resolveFilms: bool = True
+    resolveLimit: int = 5
     maxPages: int = 100
 
 
@@ -54,6 +57,7 @@ class IngestHtmlRequest(BaseModel):
     kind: str = "directory"
     category: str = "Discovered Lists"
     autoScrape: bool = False
+    resolveLimit: int = 5
 
 
 class CrawlDirectoryRequest(BaseModel):
@@ -62,12 +66,14 @@ class CrawlDirectoryRequest(BaseModel):
     endPage: int = 10
     category: str = "Directory Lists"
     autoScrape: bool = True
+    resolveLimit: int = 5
     cookie: str = ""
     userAgent: str = ""
 
 
 class CrawlPresetsRequest(BaseModel):
     autoScrape: bool = True
+    resolveLimit: int = 5
     cookie: str = ""
     userAgent: str = ""
 
@@ -199,6 +205,7 @@ def scrape_list_endpoint(body: ScrapeListRequest):
             category=body.category,
             name_override=body.name,
             resolve_films=body.resolveFilms,
+            resolve_limit=body.resolveLimit,
             max_pages=body.maxPages,
         )
         return {"ok": True, **res}
@@ -217,14 +224,20 @@ def refresh_list_endpoint(slug: str):
 
 @router.post("/letterboxd/sync/curated")
 def sync_curated(body: SyncCuratedRequest):
-    return ensure_curated_seeds(scrape_missing=body.scrapeMissing, scrape_limit=body.limit)
+    return ensure_curated_seeds(scrape_missing=body.scrapeMissing, scrape_limit=body.limit, resolve_limit=body.resolveLimit)
 
 
 @router.post("/letterboxd/sync/bulk", status_code=202)
 def sync_bulk(body: BulkSyncRequest):
     if not body.urls:
         raise HTTPException(status_code=400, detail="urls array is required")
-    job = start_bulk_scrape_job(body.urls, label=body.label, resolve_films=body.resolveFilms, max_pages=body.maxPages)
+    job = start_bulk_scrape_job(
+        body.urls,
+        label=body.label,
+        resolve_films=body.resolveFilms,
+        resolve_limit=body.resolveLimit,
+        max_pages=body.maxPages,
+    )
     return {"ok": True, "job": job}
 
 
@@ -269,7 +282,7 @@ def ingest_html(body: IngestHtmlRequest):
         )
         return {"ok": True, "kind": "list", "parsedCount": len(parsed["items"]), "slug": identity["slug"]}
 
-    ingested = ingest_directory_html(body.html, category=body.category, auto_scrape=body.autoScrape)
+    ingested = ingest_directory_html(body.html, category=body.category, auto_scrape=body.autoScrape, resolve_limit=body.resolveLimit)
     return {"ok": True, "kind": "directory", **ingested}
 
 
@@ -286,6 +299,7 @@ def crawl_directory(body: CrawlDirectoryRequest):
         end_page=body.endPage,
         category=body.category,
         auto_scrape=body.autoScrape,
+        resolve_limit=body.resolveLimit,
         cookie_override=body.cookie,
         user_agent_override=body.userAgent,
     )
@@ -301,6 +315,7 @@ def crawl_preset_directories(body: CrawlPresetsRequest):
             end_page=target["endPage"],
             category=target["category"],
             auto_scrape=body.autoScrape,
+            resolve_limit=body.resolveLimit,
             cookie_override=body.cookie,
             user_agent_override=body.userAgent,
         )

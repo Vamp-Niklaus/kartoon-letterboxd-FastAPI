@@ -4,61 +4,49 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import httpx
+from pymongo import UpdateOne
 
 from app.config import settings
 from app.db import COLLECTIONS, get_db
 from app.letterboxd.http_client import fetch_letterboxd_html
 from app.letterboxd.parser import parse_letterboxd_film_page
 
+_tmdb_client = httpx.Client(
+    timeout=8.0,
+    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+)
+
 
 def _fetch_tmdb_movie_metadata(tmdb_id: int) -> dict | None:
     if not settings.tmdb_bearer_token or not tmdb_id:
         return None
     try:
-        with httpx.Client(timeout=8.0) as client:
-            res = client.get(
-                f"{settings.tmdb_base_url}/3/movie/{tmdb_id}?language=en-US",
-                headers={
-                    "Authorization": f"Bearer {settings.tmdb_bearer_token}",
-                    "Accept": "application/json",
-                },
-            )
-            if res.status_code != 200:
-                return None
-            data = res.json()
-            return {
-                "tmdbId": data.get("id") or tmdb_id,
-                "title": data.get("title") or "",
-                "poster_path": data.get("poster_path") or "",
-                "backdrop_path": data.get("backdrop_path") or "",
-                "release_date": data.get("release_date") or "",
-                "vote_average": data.get("vote_average") if isinstance(data.get("vote_average"), (int, float)) else None,
-                "imdb_id": data.get("imdb_id") or "",
-                "overview": data.get("overview") or "",
-                "genres": [g.get("name") for g in (data.get("genres") or []) if isinstance(g, dict) and g.get("name")],
-            }
+        res = _tmdb_client.get(
+            f"{settings.tmdb_base_url}/3/movie/{tmdb_id}?language=en-US",
+            headers={
+                "Authorization": f"Bearer {settings.tmdb_bearer_token}",
+                "Accept": "application/json",
+            },
+        )
+        if res.status_code != 200:
+            return None
+        data = res.json()
+        return {
+            "tmdbId": data.get("id") or tmdb_id,
+            "title": data.get("title") or "",
+            "poster_path": data.get("poster_path") or "",
+            "backdrop_path": data.get("backdrop_path") or "",
+            "release_date": data.get("release_date") or "",
+            "vote_average": data.get("vote_average") if isinstance(data.get("vote_average"), (int, float)) else None,
+            "imdb_id": data.get("imdb_id") or "",
+            "overview": data.get("overview") or "",
+            "genres": [g.get("name") for g in (data.get("genres") or []) if isinstance(g, dict) and g.get("name")],
+        }
     except Exception:
         return None
 
 
-def resolve_letterboxd_film(
-    film_slug: str,
-    *,
-    title: str = "",
-    release_year: int | None = None,
-    refresh: bool = False,
-) -> dict | None:
-    clean_slug = re.sub(r"^/?film/|/+$", "", (film_slug or "").strip())
-    if not clean_slug:
-        return None
-
-    films_col = get_db()[COLLECTIONS["LETTERBOXD_FILMS"]]
-    if not refresh:
-        cached = films_col.find_one({"slug": clean_slug})
-        if cached and cached.get("tmdbId"):
-            return cached
-
-    film_url = f"https://letterboxd.com/film/{clean_slug}/"
+def _build_film_doc(clean_slug: str, film_url: str, title: str, release_year: int | None) -> dict:
     html, _, _ = fetch_letterboxd_html(film_url)
     parsed = parse_letterboxd_film_page(html, clean_slug)
     tmdb_meta = _fetch_tmdb_movie_metadata(parsed["tmdbId"]) if parsed.get("tmdbId") else None
@@ -79,7 +67,7 @@ def resolve_letterboxd_film(
     )
 
     now = datetime.now(timezone.utc)
-    doc = {
+    return {
         "slug": clean_slug,
         "filmUrl": film_url,
         "tmdbId": parsed.get("tmdbId") or (tmdb_meta.get("tmdbId") if tmdb_meta else None),
@@ -97,49 +85,94 @@ def resolve_letterboxd_film(
         "overview": (tmdb_meta.get("overview") if tmdb_meta else "") or parsed.get("overview") or "",
         "updatedAt": now,
     }
+
+
+def resolve_letterboxd_film(
+    film_slug: str,
+    *,
+    title: str = "",
+    release_year: int | None = None,
+    refresh: bool = False,
+) -> dict | None:
+    clean_slug = re.sub(r"^/?film/|/+$", "", (film_slug or "").strip())
+    if not clean_slug:
+        return None
+
+    films_col = get_db()[COLLECTIONS["LETTERBOXD_FILMS"]]
+    if not refresh:
+        cached = films_col.find_one({"slug": clean_slug})
+        if cached and cached.get("tmdbId"):
+            return cached
+
+    film_url = f"https://letterboxd.com/film/{clean_slug}/"
+    doc = _build_film_doc(clean_slug, film_url, title, release_year)
     films_col.update_one(
         {"slug": clean_slug},
-        {"$set": doc, "$setOnInsert": {"createdAt": now}},
+        {"$set": doc, "$setOnInsert": {"createdAt": doc["updatedAt"]}},
         upsert=True,
     )
     return doc
 
 
-def resolve_films_batch(items: list[dict], *, on_progress=None) -> list[dict]:
-    results: list[dict | None] = [None] * len(items)
-    completed = 0
+def resolve_films_batch(items: list[dict], *, limit: int = 0, on_progress=None) -> list[dict]:
+    """
+    Resolves film metadata in batch:
+    1. Single MongoDB $in query loads all cached films in 1 round-trip.
+    2. Only uncached films (up to `limit` if limit > 0) are fetched concurrently.
+    3. Bulk-writes all newly resolved films to MongoDB in 1 round-trip.
+    """
+    if not items:
+        return []
 
-    def _work(idx: int, item: dict):
-        if settings.scrape_delay_ms > 0:
-            time.sleep(settings.scrape_delay_ms / 1000.0)
-        resolved = resolve_letterboxd_film(
-            item["filmSlug"],
-            title=item.get("title", ""),
-            release_year=item.get("releaseYear"),
-        )
-        return idx, item, resolved
+    target_items = items[:limit] if limit > 0 else items
+    target_slugs = [it["filmSlug"] for it in target_items]
 
-    with ThreadPoolExecutor(max_workers=settings.scrape_concurrency) as pool:
-        futures = [pool.submit(_work, i, item) for i, item in enumerate(items)]
-        for fut in as_completed(futures):
-            try:
-                idx, item, resolved = fut.result()
-                results[idx] = {"item": item, "resolved": resolved}
-            except Exception as exc:
-                # Find index safely if needed
-                pass
-            completed += 1
-            if on_progress:
-                on_progress(completed, len(items))
+    films_col = get_db()[COLLECTIONS["LETTERBOXD_FILMS"]]
+    cached_docs = {
+        doc["slug"]: doc
+        for doc in films_col.find({"slug": {"$in": target_slugs}, "tmdbId": {"$ne": None}})
+    }
 
-    # Fill any failed slots
-    out = []
-    for i, entry in enumerate(results):
-        if entry is None:
-            out.append({"item": items[i], "resolved": None})
-        else:
-            out.append(entry)
-    return out
+    resolved_map: dict[str, dict] = dict(cached_docs)
+    missing_items = [it for it in target_items if it["filmSlug"] not in cached_docs]
+
+    new_docs: list[dict] = []
+    completed = len(target_items) - len(missing_items)
+    if on_progress and completed > 0:
+        on_progress(completed, len(target_items))
+
+    if missing_items:
+        workers = min(max(settings.scrape_concurrency, 8), len(missing_items))
+
+        def _work(item: dict) -> dict:
+            slug = item["filmSlug"]
+            return _build_film_doc(slug, f"https://letterboxd.com/film/{slug}/", item.get("title", ""), item.get("releaseYear"))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_work, it): it for it in missing_items}
+            for fut in as_completed(futures):
+                try:
+                    doc = fut.result()
+                    resolved_map[doc["slug"]] = doc
+                    new_docs.append(doc)
+                except Exception:
+                    pass
+                completed += 1
+                if on_progress:
+                    on_progress(completed, len(target_items))
+
+        if new_docs:
+            ops = [
+                UpdateOne(
+                    {"slug": d["slug"]},
+                    {"$set": d, "$setOnInsert": {"createdAt": d["updatedAt"]}},
+                    upsert=True,
+                )
+                for d in new_docs
+            ]
+            films_col.bulk_write(ops, ordered=False)
+
+    return [{"item": it, "resolved": resolved_map.get(it["filmSlug"])} for it in items]
 
 
 def to_soulstash_movie_item(raw_item: dict, resolved_film: dict | None) -> dict:

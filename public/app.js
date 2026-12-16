@@ -27,10 +27,16 @@ const els = {
   scrapeBtn: document.getElementById('scrapeBtn'),
   sync5Btn: document.getElementById('sync5Btn'),
   syncAllBtn: document.getElementById('syncAllBtn'),
+  syncFullBtn: document.getElementById('syncFullBtn'),
   dirCrawlForm: document.getElementById('dirCrawlForm'),
   dirPresetSelect: document.getElementById('dirPresetSelect'),
   dirCookieInput: document.getElementById('dirCookieInput'),
   dirCrawlBtn: document.getElementById('dirCrawlBtn'),
+  openCollectorBtn: document.getElementById('openCollectorBtn'),
+  collectorModal: document.getElementById('collectorModal'),
+  collectorCloseBtn: document.getElementById('collectorCloseBtn'),
+  collectorCode: document.getElementById('collectorCode'),
+  copyCollectorBtn: document.getElementById('copyCollectorBtn'),
   tmdbForm: document.getElementById('tmdbForm'),
   tmdbInput: document.getElementById('tmdbInput'),
   tmdbResult: document.getElementById('tmdbResult'),
@@ -446,22 +452,62 @@ els.scrapeForm.addEventListener('submit', async (e) => {
   }
 });
 
-async function triggerCuratedSync(limit) {
+async function triggerCuratedSync(limit, resolveLimit = 5) {
   const res = await fetch('/api/letterboxd/sync/curated', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scrapeMissing: true, limit }),
+    body: JSON.stringify({ scrapeMissing: true, limit, resolveLimit }),
   }).then((r) => r.json());
   if (res.job) {
     els.sseDrawer.classList.remove('hidden');
-    showToast(`Started sync job (${res.job.total} lists)`);
+    showToast(`Started ${resolveLimit ? 'fast ' : ''}sync job (${res.job.total} lists)`);
   } else {
     showToast('All curated lists are already synced!');
   }
 }
 
-els.sync5Btn.addEventListener('click', () => triggerCuratedSync(5));
-els.syncAllBtn.addEventListener('click', () => triggerCuratedSync(0));
+els.sync5Btn.addEventListener('click', () => triggerCuratedSync(5, 5));
+els.syncAllBtn.addEventListener('click', () => triggerCuratedSync(0, 5));
+els.syncFullBtn.addEventListener('click', () => triggerCuratedSync(0, 0));
+
+function buildCollectorSnippet() {
+  return `(async () => {
+  const API = ${JSON.stringify(location.origin)};
+  const dirs = [
+    { base: '/official/lists/', start: 1, end: 45, cat: 'Official Lists' },
+    { base: '/crew/lists/', start: 1, end: 83, cat: 'Crew Lists' },
+    { base: '/oscars/lists/', start: 1, end: 6, cat: 'Award Winners' },
+    { base: '/festival_cannes/lists/', start: 1, end: 2, cat: 'Award Winners' }
+  ];
+  for (const d of dirs) {
+    for (let p = d.start; p <= d.end; p++) {
+      const url = p === 1 ? d.base : d.base + 'page/' + p + '/';
+      const html = await fetch(url).then(r => r.text());
+      const res = await fetch(API + '/api/letterboxd/ingest/html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html, kind: 'directory', category: d.cat, autoScrape: true, resolveLimit: 5 })
+      }).then(r => r.json());
+      console.log(d.cat, 'page', p, '-> discovered:', res.discovered, 'new:', res.upserted);
+      if (!res.nextUrl || !res.discovered) break;
+    }
+  }
+  console.log('ALL DONE!');
+})();`;
+}
+
+els.openCollectorBtn.addEventListener('click', () => {
+  els.collectorCode.textContent = buildCollectorSnippet();
+  els.collectorModal.classList.remove('hidden');
+});
+els.collectorCloseBtn.addEventListener('click', () => els.collectorModal.classList.add('hidden'));
+els.collectorModal.addEventListener('click', (e) => {
+  if (e.target === els.collectorModal) els.collectorModal.classList.add('hidden');
+});
+els.copyCollectorBtn.addEventListener('click', () => {
+  navigator.clipboard.writeText(els.collectorCode.textContent || '');
+  showToast('Browser collector script copied');
+});
 
 els.dirCrawlForm.addEventListener('submit', async (e) => {
   e.preventDefault();
