@@ -1,8 +1,13 @@
 DIRECTORY_TARGETS = [
-    {"name": "Letterboxd Official Lists", "baseUrl": "https://letterboxd.com/official/lists/", "startPage": 1, "endPage": 45, "category": "Official Lists"},
-    {"name": "Letterboxd Crew Lists", "baseUrl": "https://letterboxd.com/crew/lists/", "startPage": 1, "endPage": 83, "category": "Crew Lists"},
-    {"name": "Oscars Lists", "baseUrl": "https://letterboxd.com/oscars/lists/", "startPage": 1, "endPage": 6, "category": "Award Winners"},
-    {"name": "Festival de Cannes Lists", "baseUrl": "https://letterboxd.com/festival_cannes/lists/", "startPage": 1, "endPage": 2, "category": "Award Winners"},
+    {"name": "Letterboxd Official Lists", "user": "official", "baseUrl": "https://letterboxd.com/official/lists/", "startPage": 1, "endPage": 45, "category": "Official Lists"},
+    {"name": "Letterboxd Crew Lists", "user": "crew", "baseUrl": "https://letterboxd.com/crew/lists/", "startPage": 1, "endPage": 83, "category": "Crew Lists"},
+    {"name": "Vampren Lists", "user": "vampren", "baseUrl": "https://letterboxd.com/vampren/lists/", "startPage": 1, "endPage": 3, "category": "User Lists"},
+    {"name": "Oscars Lists", "user": "oscars", "baseUrl": "https://letterboxd.com/oscars/lists/", "startPage": 1, "endPage": 6, "category": "Award Winners"},
+    {"name": "Festival de Cannes Lists", "user": "festival_cannes", "baseUrl": "https://letterboxd.com/festival_cannes/lists/", "startPage": 1, "endPage": 2, "category": "Award Winners"},
+    {"name": "BAFTA Lists", "user": "bafta", "baseUrl": "https://letterboxd.com/bafta/lists/", "startPage": 1, "endPage": 20, "category": "Award Winners"},
+    {"name": "Eduardo Ramirez Lists", "user": "edd_gosbender", "baseUrl": "https://letterboxd.com/edd_gosbender/lists/", "startPage": 1, "endPage": 20, "category": "Award Winners"},
+    {"name": "Neil Steffens Lists", "user": "steffensneil11", "baseUrl": "https://letterboxd.com/steffensneil11/lists/", "startPage": 1, "endPage": 20, "category": "Award Winners"},
+    {"name": "Leo Barbosa Lists", "user": "000_leo", "baseUrl": "https://letterboxd.com/000_leo/lists/", "startPage": 1, "endPage": 30, "category": "Award Winners"},
 ]
 
 CURATED_LETTERBOXD_LISTS = [

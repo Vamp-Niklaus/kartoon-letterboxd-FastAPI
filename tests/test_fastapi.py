@@ -46,10 +46,20 @@ def test_parser_functions():
     assert film["tmdbId"] == 496243
     assert film["imdbId"] == "tt6751668"
 
-    dir_html = '<section class="list-set"><h2><a href="/official/list/2024-highest-rated-films/">2024 Top</a></h2><span class="value">50 films</span></section>'
+    dir_html = (
+        '<section class="list-set">'
+        '<h2><a href="/official/list/2024-highest-rated-films/">2024 Top</a></h2>'
+        '<ul class="poster-list">'
+        '<li><img src="https://a.ltrbxd.com/p1.jpg" alt="F1" /></li>'
+        '<li><img src="https://a.ltrbxd.com/p2.jpg" alt="F2" /></li>'
+        '</ul>'
+        '<span class="value">50 films</span>'
+        '</section>'
+    )
     d = parse_letterboxd_list_directory(dir_html)
     assert len(d["results"]) == 1
     assert d["results"][0]["movieCount"] == 50
+    assert d["results"][0]["previewImages"] == ["https://a.ltrbxd.com/p1.jpg", "https://a.ltrbxd.com/p2.jpg"]
 
 
 def test_endpoints_health_ui_and_admin_token_first_seen():
@@ -72,6 +82,10 @@ def test_endpoints_health_ui_and_admin_token_first_seen():
         cats = client.get("/api/letterboxd/categories")
         assert cats.status_code == 200
         assert len(cats.json()["categories"]) >= 5
+
+        lo = client.get("/api/letterboxd/lists-only")
+        assert lo.status_code == 200
+        assert lo.json()["collection"] == "lists-only"
 
         films = client.get("/api/letterboxd/films?limit=5")
         assert films.status_code == 200

@@ -18,6 +18,9 @@ from app.letterboxd.list_service import (
     ensure_curated_seeds,
     ingest_directory_html,
     ingest_discovered_lists,
+    ingest_lists_only_html,
+    ingest_lists_only_items,
+    populate_from_lists_only,
     scrape_and_store_list,
     search_lists,
     serialize_doc,
@@ -87,6 +90,20 @@ class CrawlPresetsRequest(BaseModel):
     userAgent: str = ""
 
 
+class ListsOnlyIngestRequest(BaseModel):
+    html: str = ""
+    items: list[dict] = Field(default_factory=list)
+    directoryUser: str = ""
+    category: str = ""
+    sourceUrl: str = ""
+
+
+class ListsOnlyPopulateRequest(BaseModel):
+    directoryUser: str = ""
+    limit: int = 0
+    resolveLimit: int = 5
+
+
 class TmdbMapRequest(BaseModel):
     tmdbId: int | None = None
     letterboxdSlug: str = ""
@@ -139,6 +156,78 @@ async def sse_events():
         generator(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+@router.get("/letterboxd/lists-only")
+def get_lists_only(
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    directoryUser: str = "",
+    populated: str = "",
+):
+    col = get_db()[COLLECTIONS["LISTS_ONLY"]]
+    flt: dict = {}
+    if directoryUser.strip():
+        flt["directoryUser"] = directoryUser.strip()
+    if populated.lower() in {"true", "false"}:
+        flt["populated"] = populated.lower() == "true"
+
+    offset = (page - 1) * limit
+    total = col.count_documents(flt)
+    docs = list(col.find(flt).sort("updatedAt", -1).skip(offset).limit(limit))
+    by_user = list(
+        col.aggregate(
+            [
+                {
+                    "$group": {
+                        "_id": "$directoryUser",
+                        "total": {"$sum": 1},
+                        "populated": {"$sum": {"$cond": [{"$eq": ["$populated", True]}, 1, 0]}},
+                    }
+                },
+                {"$sort": {"total": -1}},
+            ]
+        )
+    )
+    return {
+        "collection": COLLECTIONS["LISTS_ONLY"],
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "populatedTotal": col.count_documents({"populated": True}),
+        "pendingTotal": col.count_documents({"populated": {"$ne": True}}),
+        "users": [{"user": u.get("_id") or "unknown", "total": u["total"], "populated": u["populated"]} for u in by_user],
+        "hasMore": offset + len(docs) < total,
+        "lists": [serialize_doc(d) for d in docs],
+    }
+
+
+@router.post("/letterboxd/lists-only/ingest")
+def ingest_lists_only(body: ListsOnlyIngestRequest):
+    if body.html.strip():
+        return ingest_lists_only_html(
+            body.html,
+            directory_user=body.directoryUser,
+            category=body.category,
+            source_page_url=body.sourceUrl,
+        )
+    if body.items:
+        return ingest_lists_only_items(
+            body.items,
+            directory_user=body.directoryUser,
+            category=body.category,
+            source_page_url=body.sourceUrl,
+        )
+    raise HTTPException(status_code=400, detail="Either html or items array is required")
+
+
+@router.post("/letterboxd/lists-only/populate")
+def populate_lists_only_endpoint(body: ListsOnlyPopulateRequest):
+    return populate_from_lists_only(
+        directory_user=body.directoryUser,
+        limit=body.limit,
+        resolve_limit=body.resolveLimit,
     )
 
 

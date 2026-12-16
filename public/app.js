@@ -606,10 +606,15 @@ function buildCollectorSnippet() {
   }
   const API = ${JSON.stringify(location.origin)};
   const dirs = [
-    { base: '/official/lists/', start: 1, end: 45, cat: 'Official Lists' },
-    { base: '/crew/lists/', start: 1, end: 83, cat: 'Crew Lists' },
-    { base: '/oscars/lists/', start: 1, end: 6, cat: 'Award Winners' },
-    { base: '/festival_cannes/lists/', start: 1, end: 2, cat: 'Award Winners' }
+    { user: 'official', base: '/official/lists/', start: 1, end: 45, cat: 'Official Lists' },
+    { user: 'crew', base: '/crew/lists/', start: 1, end: 83, cat: 'Crew Lists' },
+    { user: 'vampren', base: '/vampren/lists/', start: 1, end: 3, cat: 'User Lists' },
+    { user: 'oscars', base: '/oscars/lists/', start: 1, end: 6, cat: 'Award Winners' },
+    { user: 'festival_cannes', base: '/festival_cannes/lists/', start: 1, end: 2, cat: 'Award Winners' },
+    { user: 'bafta', base: '/bafta/lists/', start: 1, end: 20, cat: 'Award Winners' },
+    { user: 'edd_gosbender', base: '/edd_gosbender/lists/', start: 1, end: 20, cat: 'Award Winners' },
+    { user: 'steffensneil11', base: '/steffensneil11/lists/', start: 1, end: 20, cat: 'Award Winners' },
+    { user: '000_leo', base: '/000_leo/lists/', start: 1, end: 30, cat: 'Award Winners' }
   ];
   const allLists = [];
   let directPushOk = true;
@@ -649,11 +654,32 @@ function buildCollectorSnippet() {
         const ownerEl = el.querySelector('.attribution a.owner, .owner a, .name');
         const cntTxt = (el.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '');
         const m = cntTxt.match(/(\\d+)/);
+        const descEl = el.querySelector('.body-text, .list-description');
+        const previewImages = [];
+        const previewPosters = [];
+        el.querySelectorAll('.poster-list img, .film-poster img, img').forEach((img) => {
+          if (previewImages.length >= 5) return;
+          const src = (img.getAttribute('src') || img.getAttribute('data-src') || '').trim();
+          if (!src || src.includes('empty-poster') || src.includes('avatar') || src.includes('/static/')) return;
+          if (previewImages.includes(src)) return;
+          previewImages.push(src);
+          const wrap = img.closest('[data-film-slug], [data-target-link]');
+          previewPosters.push({
+            title: (img.getAttribute('alt') || '').trim(),
+            filmSlug: wrap?.getAttribute('data-film-slug') || '',
+            posterUrl: src
+          });
+        });
         pageItems.push({
           name: a.textContent.trim(),
           url: absUrl,
-          owner: ownerEl ? ownerEl.textContent.trim() : '',
+          owner: ownerEl ? ownerEl.textContent.trim() : d.user,
+          directoryUser: d.user,
           movieCount: m ? Number(m[1]) : 0,
+          description: descEl ? descEl.textContent.trim() : '',
+          previewImages,
+          previewPosters,
+          sourcePageUrl: 'https://letterboxd.com' + url,
           category: d.cat
         });
       });
@@ -661,17 +687,16 @@ function buildCollectorSnippet() {
       allLists.push(...pageItems);
       if (directPushOk) {
         try {
-          // Phase 1: store all lists immediately with autoScrape=false (zero server overload!)
-          const j = await postWithRetry('/api/letterboxd/ingest/json', {
-            lists: pageItems, category: d.cat, autoScrape: false
+          const j = await postWithRetry('/api/letterboxd/lists-only/ingest', {
+            items: pageItems, directoryUser: d.user, category: d.cat, sourceUrl: 'https://letterboxd.com' + url
           });
-          console.log(d.cat, 'page', p, '-> stored:', j.discovered, 'new:', j.upserted);
+          console.log(d.user, 'page', p, '-> lists-only stored:', j.discovered, 'new:', j.upserted, 'totalStored:', j.totalStored);
         } catch (err) {
           directPushOk = false;
           console.warn('Direct push failed after retries (will download JSON at end):', err.message);
         }
       } else {
-        console.log(d.cat, 'page', p, '-> collected:', pageItems.length, 'total:', allLists.length);
+        console.log(d.user, 'page', p, '-> collected:', pageItems.length, 'total:', allLists.length);
       }
       if (!doc.querySelector('a.next')) break;
     }
@@ -680,13 +705,11 @@ function buildCollectorSnippet() {
     const blob = new Blob([JSON.stringify(allLists, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'letterboxd_discovered.json';
+    a.download = 'letterboxd_lists_only.json';
     a.click();
-    console.log('Downloaded letterboxd_discovered.json (' + allLists.length + ' lists). Upload it in your backend UI!');
+    console.log('Downloaded letterboxd_lists_only.json (' + allLists.length + ' lists). Upload it via /api/letterboxd/lists-only/ingest!');
   } else {
-    // Phase 2: kick off ONE bounded background scrape job for all stored pending lists
-    const job = await postWithRetry('/api/letterboxd/sync/pending', { limit: 0, resolveLimit: 5 });
-    console.log('ALL LISTS STORED (' + allLists.length + '). Started scraping job:', job);
+    console.log('ALL LISTS-ONLY STORED (' + allLists.length + ') into MongoDB collection lists-only!');
   }
 })();`;
 }
@@ -709,14 +732,21 @@ els.uploadDiscoveredInput.addEventListener('change', async (e) => {
   if (!file) return;
   try {
     const lists = JSON.parse(await file.text());
-    const res = await fetch(`${API_BASE}/api/letterboxd/ingest/json`, {
+    const isListsOnly = file.name.includes('lists_only') || (Array.isArray(lists) && lists[0]?.previewImages);
+    const endpoint = isListsOnly ? '/api/letterboxd/lists-only/ingest' : '/api/letterboxd/ingest/json';
+    const payload = isListsOnly ? { items: lists } : { lists, autoScrape: true, resolveLimit: 5 };
+    const res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lists, autoScrape: true, resolveLimit: 5 }),
+      body: JSON.stringify(payload),
     }).then((r) => r.json());
     els.collectorModal.classList.add('hidden');
-    els.sseDrawer.classList.remove('hidden');
-    showToast(`Imported ${res.discovered} lists (${res.upserted} new) — scraping started!`);
+    if (isListsOnly) {
+      showToast(`Stored ${res.discovered} lists into lists-only (${res.upserted} new, total ${res.totalStored})`);
+    } else {
+      els.sseDrawer.classList.remove('hidden');
+      showToast(`Imported ${res.discovered} lists (${res.upserted} new) — scraping started!`);
+    }
     loadStatsAndCategories();
     loadItems(true);
   } catch (err) {

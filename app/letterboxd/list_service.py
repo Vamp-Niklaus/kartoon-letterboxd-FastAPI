@@ -144,6 +144,10 @@ def scrape_and_store_list(
         {"$set": doc, "$setOnInsert": {"createdAt": now}},
         upsert=True,
     )
+    get_db()[COLLECTIONS["LISTS_ONLY"]].update_one(
+        {"slug": identity["slug"]},
+        {"$set": {"populated": True, "populatedAt": now, "syncStatus": "populated", "updatedAt": now}},
+    )
 
     diff = {"addedCount": added_count, "removedCount": removed_count, "movieCount": len(movies)}
     event_bus.publish("list:updated", {"slug": identity["slug"], "name": final_name, "url": identity["url"], **diff})
@@ -314,6 +318,137 @@ def start_bulk_scrape_job(
 
     threading.Thread(target=_runner, daemon=True).start()
     return serialize_doc(job_doc)
+
+
+def ingest_lists_only_items(
+    items: list[dict],
+    *,
+    directory_user: str = "",
+    category: str = "",
+    source_page_url: str = "",
+) -> dict:
+    """
+    Stores discovered list links and their 5 card preview poster images into the
+    dedicated `lists-only` collection without populating individual film lists yet.
+    """
+    from pymongo import UpdateOne
+
+    col = get_db()[COLLECTIONS["LISTS_ONLY"]]
+    synced_slugs = {
+        doc["slug"]
+        for doc in get_db()[COLLECTIONS["LETTERBOXD_LISTS"]].find(
+            {"syncStatus": "synced", "movieCount": {"$gt": 0}}, {"slug": 1}
+        )
+    }
+    now = datetime.now(timezone.utc)
+    ops = []
+    seen: set[str] = set()
+
+    for raw in items:
+        raw_url = (raw.get("url") or "").strip()
+        if not raw_url or "/list/" not in raw_url:
+            continue
+        identity = extract_list_identity(raw_url)
+        if identity["slug"] in seen:
+            continue
+        seen.add(identity["slug"])
+
+        name = (raw.get("name") or "").strip() or identity["listSlug"].replace("-", " ")
+        owner = (raw.get("owner") or "").strip() or identity["owner"]
+        dir_user = (raw.get("directoryUser") or directory_user or owner or "").strip()
+        cat = (raw.get("category") or category or f"user:{dir_user}").strip()
+        expected = int(raw.get("movieCount") or raw.get("expectedCount") or 0)
+        desc = (raw.get("description") or "").strip()
+
+        raw_imgs = raw.get("previewImages") or []
+        preview_posters = raw.get("previewPosters") or []
+        if not raw_imgs and preview_posters:
+            raw_imgs = [p.get("posterUrl") or p.get("poster_path") or "" for p in preview_posters]
+        preview_images = [str(u).strip() for u in raw_imgs if str(u).strip()][:5]
+        if not preview_posters and preview_images:
+            preview_posters = [{"title": "", "filmSlug": "", "posterUrl": u} for u in preview_images]
+
+        is_populated = identity["slug"] in synced_slugs
+        ops.append(
+            UpdateOne(
+                {"slug": identity["slug"]},
+                {
+                    "$set": {
+                        "slug": identity["slug"],
+                        "listSlug": identity["listSlug"],
+                        "url": identity["url"],
+                        "name": name,
+                        "owner": owner,
+                        "directoryUser": dir_user,
+                        "category": cat,
+                        "expectedCount": expected,
+                        "description": desc,
+                        "previewImages": preview_images,
+                        "previewPosters": preview_posters[:5],
+                        "sourcePageUrl": raw.get("sourcePageUrl") or source_page_url,
+                        "updatedAt": now,
+                    },
+                    "$setOnInsert": {
+                        "populated": is_populated,
+                        "populatedAt": now if is_populated else None,
+                        "syncStatus": "populated" if is_populated else "lists-only",
+                        "createdAt": now,
+                    },
+                },
+                upsert=True,
+            )
+        )
+
+    upserted = 0
+    if ops:
+        res = col.bulk_write(ops, ordered=False)
+        upserted = res.upserted_count
+
+    return {
+        "discovered": len(seen),
+        "upserted": upserted,
+        "collection": COLLECTIONS["LISTS_ONLY"],
+        "totalStored": col.count_documents({}),
+    }
+
+
+def ingest_lists_only_html(
+    html: str,
+    *,
+    directory_user: str = "",
+    category: str = "",
+    source_page_url: str = "",
+) -> dict:
+    parsed = parse_letterboxd_list_directory(html)
+    res = ingest_lists_only_items(
+        parsed["results"],
+        directory_user=directory_user,
+        category=category,
+        source_page_url=source_page_url,
+    )
+    return {
+        **res,
+        "lists": parsed["results"],
+        "nextUrl": parsed["nextUrl"],
+    }
+
+
+def populate_from_lists_only(*, directory_user: str = "", limit: int = 0, resolve_limit: int = 5) -> dict:
+    """
+    Populates individual lists from `lists-only` into `letterboxd_lists` + `letterboxd_films`.
+    """
+    col = get_db()[COLLECTIONS["LISTS_ONLY"]]
+    flt: dict = {"populated": {"$ne": True}}
+    if directory_user.strip():
+        flt["directoryUser"] = directory_user.strip()
+    cursor = col.find(flt, {"url": 1, "category": 1, "name": 1}).sort("createdAt", ASCENDING)
+    if limit > 0:
+        cursor = cursor.limit(limit)
+    targets = list(cursor)
+    if not targets:
+        return {"pending": 0, "job": None}
+    job = start_bulk_scrape_job(targets, label="populate-lists-only", resolve_limit=resolve_limit)
+    return {"pending": len(targets), "job": job}
 
 
 def ingest_discovered_lists(items: list[dict], *, default_category: str = "Discovered Lists", auto_scrape: bool = True, resolve_limit: int = 5) -> dict:

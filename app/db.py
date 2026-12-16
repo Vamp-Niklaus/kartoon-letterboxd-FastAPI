@@ -5,6 +5,7 @@ from app.config import settings
 
 COLLECTIONS = {
     "LETTERBOXD_LISTS": "letterboxd_lists",
+    "LISTS_ONLY": "lists-only",
     "LETTERBOXD_FILMS": "letterboxd_films",
     "LETTERBOXD_JOBS": "letterboxd_jobs",
     "KARTOONS_AUTH": "kartoons_auth",
@@ -58,3 +59,8 @@ def init_indexes(database: Database) -> None:
 
     jobs = database[COLLECTIONS["LETTERBOXD_JOBS"]]
     jobs.create_index([("jobId", ASCENDING)], unique=True)
+
+    lists_only = database[COLLECTIONS["LISTS_ONLY"]]
+    lists_only.create_index([("slug", ASCENDING)], unique=True)
+    lists_only.create_index([("url", ASCENDING)], unique=True, sparse=True)
+    lists_only.create_index([("directoryUser", ASCENDING), ("populated", ASCENDING)])

@@ -234,6 +234,30 @@ def parse_letterboxd_list_directory(html: str) -> dict:
         desc_el = el.select_one(".body-text, .list-description")
         description = desc_el.get_text(" ", strip=True) if desc_el else ""
 
+        preview_images: list[str] = []
+        preview_posters: list[dict] = []
+        for img in el.select(".poster-list img, .film-poster img, img"):
+            src = (img.get("src") or img.get("data-src") or "").strip()
+            if not src or "empty-poster" in src or "avatar" in src or "/static/" in src:
+                continue
+            if src in preview_images:
+                continue
+            poster_wrap = img.find_parent(attrs={"data-film-slug": True}) or img.find_parent(attrs={"data-target-link": True})
+            film_slug = poster_wrap.get("data-film-slug", "") if poster_wrap else ""
+            if not film_slug and poster_wrap:
+                m_slug = re.search(r"/film/([^/]+)/?", poster_wrap.get("data-target-link", ""))
+                film_slug = m_slug.group(1) if m_slug else ""
+            preview_images.append(src)
+            preview_posters.append(
+                {
+                    "title": img.get("alt", "").strip(),
+                    "filmSlug": film_slug,
+                    "posterUrl": src,
+                }
+            )
+            if len(preview_images) >= 5:
+                break
+
         results.append(
             {
                 "name": name,
@@ -243,6 +267,8 @@ def parse_letterboxd_list_directory(html: str) -> dict:
                 "url": identity["url"],
                 "movieCount": movie_count,
                 "description": description,
+                "previewImages": preview_images,
+                "previewPosters": preview_posters,
             }
         )
 
