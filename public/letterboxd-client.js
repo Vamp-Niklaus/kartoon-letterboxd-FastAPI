@@ -35,47 +35,104 @@ export function setLocalLetterboxdCookie(val) {
   } catch {}
 }
 
+function extractPostersFromContainer(el) {
+  const movies = [];
+  if (!el) return movies;
+  const imgs = el.querySelectorAll('.poster-list img, .film-poster img, img');
+  for (const img of imgs) {
+    const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+    if (!src || src.includes('empty-poster') || src.includes('avatar') || src.includes('/static/')) continue;
+    if (!src.includes('ltrbxd') && !src.includes('tmdb')) continue;
+    movies.push({
+      title: img.getAttribute('alt') || '',
+      poster_path: src,
+    });
+    if (movies.length >= 5) break;
+  }
+  return movies;
+}
+
 /**
- * Parses Letterboxd /search/lists/<q>/ HTML directly in the browser (zero backend needed).
+ * Parses Letterboxd /search/lists/<q>/ HTML directly in the browser/WebView (desktop & mobile markup).
  */
 export function parseLetterboxdSearchHtmlClient(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const results = [];
-  const seen = new Set();
+  const byUrl = new Map();
 
-  doc.querySelectorAll('section.list-set, article.list-summary, li.list-summary, .results li').forEach((el) => {
-    const a = el.querySelector('h2 a[href*="/list/"], a.list-link[href*="/list/"], a[href*="/list/"]');
+  function addEntry(el, a) {
     if (!a) return;
-    const absUrl = new URL(a.getAttribute('href'), 'https://letterboxd.com').href.replace(/\/page\/\d+\/?$/, '/');
-    if (seen.has(absUrl)) return;
-    seen.add(absUrl);
+    const rawHref = a.getAttribute('href') || '';
+    if (!rawHref) return;
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawHref, 'https://letterboxd.com');
+    } catch {
+      return;
+    }
+    const cleanUrl = parsedUrl.href.replace(/\/page\/\d+\/?$/, '/');
+    const parts = parsedUrl.pathname.split('/').filter(Boolean);
+    if (parts.length < 3 || parts[1] !== 'list' || !parts[2]) return;
 
-    const parts = new URL(absUrl).pathname.split('/').filter(Boolean);
     const ownerFromUrl = parts[0] || 'letterboxd';
     const listSlug = parts[2] || '';
-    const ownerEl = el.querySelector('.attribution a.owner, .owner a, .name');
-    const cntTxt = (el.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '');
-    const m = cntTxt.match(/(\d+)/);
-    const descEl = el.querySelector('.body-text, .list-description');
+    const titleEl = el?.querySelector('h2 a[href*="/list/"], h3 a[href*="/list/"], .list-title a, .title a');
+    const candidateName = (titleEl?.textContent || a.textContent || '').trim();
+    const fallbackName = listSlug.replace(/-/g, ' ');
+    const ownerEl = el?.querySelector('.attribution a.owner, a.owner, .owner a, .attribution .name, .context a');
+    const cntTxt = (
+      el?.querySelector('.value, .film-count, small.value')?.textContent ||
+      el?.textContent ||
+      ''
+    ).replace(/,/g, '');
+    const m = cntTxt.match(/(\d+)\s*films?/i) || (el?.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '').match(/(\d+)/);
+    const descEl = el?.querySelector('.body-text, .list-description');
+    const posters = extractPostersFromContainer(el);
 
-    results.push({
-      slug: listSlug ? `${ownerFromUrl}--${listSlug}` : absUrl,
+    if (byUrl.has(cleanUrl)) {
+      const existing = byUrl.get(cleanUrl);
+      if (candidateName && existing.name === fallbackName) existing.name = candidateName;
+      if (!existing.movies.length && posters.length) existing.movies = posters;
+      if (!existing.expectedCount && m) existing.expectedCount = Number(m[1]);
+      return;
+    }
+
+    const item = {
+      slug: `${ownerFromUrl}--${listSlug}`,
       listSlug,
-      name: a.textContent.trim() || listSlug.replace(/-/g, ' '),
-      url: absUrl,
+      name: candidateName || fallbackName,
+      url: cleanUrl,
       owner: ownerEl ? ownerEl.textContent.trim() : ownerFromUrl,
       expectedCount: m ? Number(m[1]) : 0,
       movieCount: 0,
       description: descEl ? descEl.textContent.trim() : '',
       category: 'Live Letterboxd Search',
       syncStatus: 'pending',
-      movies: [],
+      movies: posters,
+    };
+    byUrl.set(cleanUrl, item);
+    results.push(item);
+  }
+
+  doc
+    .querySelectorAll('section.list-set, article.list-summary, li.list-summary, ul.results > li, .results > li, .results > article, .search-result')
+    .forEach((el) => {
+      const a = el.querySelector('h2 a[href*="/list/"], h3 a[href*="/list/"], a.list-link[href*="/list/"], a[href*="/list/"]');
+      addEntry(el, a);
     });
-  });
+
+  if (!results.length) {
+    const scope = doc.querySelector('#content, main, .site-body') || doc.body;
+    scope?.querySelectorAll('a[href*="/list/"]').forEach((a) => {
+      if (a.closest('header, nav, footer, .site-header, .site-footer')) return;
+      const card = a.closest('li, article, section, .list-set, .list-summary, div') || a.parentElement;
+      addEntry(card, a);
+    });
+  }
 
   return {
     lists: results,
-    hasMore: Boolean(doc.querySelector('a.next')),
+    hasMore: Boolean(doc.querySelector('a.next, .paginate-nextprev a.next, a[rel="next"]')),
   };
 }
 

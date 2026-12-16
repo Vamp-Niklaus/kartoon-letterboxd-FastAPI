@@ -43,7 +43,10 @@ function headerValue(headers, name) {
 function isChallenge(res) {
   if (headerValue(res.headers, 'cf-mitigated') === 'challenge') return true;
   const body = String(res.data || '');
-  return res.status === 403 && (body.includes('Just a moment') || body.includes('cf-turnstile') || body.includes('Verify you are human'));
+  return (
+    res.status === 403 &&
+    (body.includes('Just a moment') || body.includes('cf-turnstile') || body.includes('Verify you are human'))
+  );
 }
 
 async function requestOnce(CapacitorHttp, url, session) {
@@ -61,14 +64,28 @@ async function requestOnce(CapacitorHttp, url, session) {
 
 /**
  * Native Capacitor Letterboxd HTML fetch:
- * - Runs silently via CapacitorHttp (zero CORS, zero backend call).
- * - If Cloudflare triggers a challenge, opens the visible LbChallenge WebView overlay
- *   so the user completes it, captures cf_clearance + User-Agent, and retries.
+ * 1. Uses LbChallenge.fetchPage({ url, mode: 'search' }) inside an offscreen hidden
+ *    Chromium WebView so JS/AJAX results (such as Letterboxd mobile search) load fully,
+ *    cookies & TLS fingerprint match a real browser, and no overlay is shown unless
+ *    Cloudflare genuinely triggers a human challenge.
+ * 2. Falls back to CapacitorHttp + solve() only if fetchPage isn't present.
  */
-export async function fetchLetterboxdHtmlNative(url) {
+export async function fetchLetterboxdHtmlNative(url, { mode = 'search' } = {}) {
   const { CapacitorHttp, LbChallenge } = getNativePlugins();
+
+  if (LbChallenge && typeof LbChallenge.fetchPage === 'function') {
+    const res = await LbChallenge.fetchPage({ url, mode });
+    saveSession({
+      cookie: res?.cookie || '',
+      userAgent: res?.userAgent || DEFAULT_UA,
+    });
+    if (res?.html) {
+      return String(res.html);
+    }
+  }
+
   if (!CapacitorHttp) {
-    throw new Error('CapacitorHttp plugin not available');
+    throw new Error('Native HTTP/WebView plugin not available');
   }
 
   let session = loadSession();
@@ -81,12 +98,13 @@ export async function fetchLetterboxdHtmlNative(url) {
     throw new Error('Cloudflare challenge active and LbChallenge plugin is unavailable');
   }
 
-  const solved = await LbChallenge.solve({ url });
+  const solved = await LbChallenge.solve({ url, mode });
   session = {
     cookie: solved?.cookie || '',
     userAgent: solved?.userAgent || session.userAgent || DEFAULT_UA,
   };
   saveSession(session);
+  if (solved?.html) return String(solved.html);
 
   res = await requestOnce(CapacitorHttp, url, session);
   if (isChallenge(res)) {

@@ -20,6 +20,10 @@ const state = {
 };
 
 const els = {
+  mobileMenuBtn: document.getElementById('mobileMenuBtn'),
+  sidebarDrawer: document.getElementById('sidebarDrawer'),
+  sidebarCloseBtn: document.getElementById('sidebarCloseBtn'),
+  sidebarBackdrop: document.getElementById('sidebarBackdrop'),
   statLists: document.getElementById('statLists'),
   statSynced: document.getElementById('statSynced'),
   statFilms: document.getElementById('statFilms'),
@@ -128,65 +132,103 @@ async function loadStatsAndCategories() {
   ].join('');
 }
 
+function openSidebar() {
+  els.sidebarDrawer?.classList.add('open');
+  els.sidebarBackdrop?.classList.remove('hidden');
+}
+
+function closeSidebar() {
+  els.sidebarDrawer?.classList.remove('open');
+  els.sidebarBackdrop?.classList.add('hidden');
+}
+
 async function loadItems(reset = true) {
   if (reset) {
     state.page = 1;
     state.items = [];
     els.challengeBanner.classList.add('hidden');
+    if (els.cardsGrid) {
+      els.cardsGrid.innerHTML = `<div style="color:var(--text-muted);padding:24px;">Loading...</div>`;
+    }
   }
 
-  if (state.tab === 'lists') {
-    const useLive = Boolean(state.q && (els.liveClientSearchToggle?.checked || els.liveSearchToggle?.checked));
-    let data;
-    if (useLive) {
-      data = await client.searchLiveLetterboxd(state.q, { page: state.page, limit: 24 });
-      if (data.challengeRequired) {
-        els.challengeBanner.innerHTML = `
-          <div>
-            <strong>Letterboxd verification needed for live search "${esc(state.q)}".</strong>
-            <span style="font-size:12.5px;opacity:0.9;"> Complete the check directly on Letterboxd, then update your Local Cookie or inspect stored matches below.</span>
-          </div>
-          <div class="row-gap">
-            <a class="btn btn-sm btn-primary" href="${esc(data.challengeUrl)}" target="_blank" rel="noreferrer">Verify on Letterboxd ↗</a>
-            <button type="button" class="btn btn-sm" id="bannerOpenCookieBtn">Set Local Cookie</button>
-          </div>
-        `;
-        els.challengeBanner.classList.remove('hidden');
-        document.getElementById('bannerOpenCookieBtn')?.addEventListener('click', () => {
-          els.localCookieInput.value = getLocalLetterboxdCookie();
-          els.localCookieModal.classList.remove('hidden');
+  if (els.heroSearchBtn) {
+    els.heroSearchBtn.disabled = true;
+    els.heroSearchBtn.textContent = 'Searching...';
+  }
+  if (els.loadMoreBtn) {
+    els.loadMoreBtn.disabled = true;
+  }
+
+  try {
+    if (state.tab === 'lists') {
+      const useLive = Boolean(state.q && (els.liveClientSearchToggle?.checked || els.liveSearchToggle?.checked));
+      let data;
+      if (useLive) {
+        data = await client.searchLiveLetterboxd(state.q, { page: state.page, limit: 24 });
+        if (data.challengeRequired) {
+          els.challengeBanner.innerHTML = `
+            <div>
+              <strong>Letterboxd verification needed for live search "${esc(state.q)}".</strong>
+              <span style="font-size:12.5px;opacity:0.9;"> Complete the check directly on Letterboxd, then update your Local Cookie or inspect stored matches below.</span>
+            </div>
+            <div class="row-gap">
+              <a class="btn btn-sm btn-primary" href="${esc(data.challengeUrl)}" target="_blank" rel="noreferrer">Verify on Letterboxd ↗</a>
+              <button type="button" class="btn btn-sm" id="bannerOpenCookieBtn">Set Local Cookie</button>
+            </div>
+          `;
+          els.challengeBanner.classList.remove('hidden');
+          document.getElementById('bannerOpenCookieBtn')?.addEventListener('click', () => {
+            els.localCookieInput.value = getLocalLetterboxdCookie();
+            els.localCookieModal.classList.remove('hidden');
+          });
+        }
+      } else {
+        const params = new URLSearchParams({
+          page: String(state.page),
+          limit: '24',
+          q: state.q,
+          category: state.category,
+          live: 'false',
         });
+        data = await fetch(`${API_BASE}/api/letterboxd/lists?${params}`).then((r) => r.json());
       }
+
+      state.items = reset ? data.lists || [] : [...state.items, ...(data.lists || [])];
+      state.hasMore = Boolean(data.hasMore);
+      const modeNote = data.mode ? ` · mode: ${data.mode}` : '';
+      els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? state.items.length} lists${modeNote}`;
+      renderListsGrid();
     } else {
       const params = new URLSearchParams({
         page: String(state.page),
         limit: '24',
         q: state.q,
-        category: state.category,
-        live: 'false',
       });
-      data = await fetch(`${API_BASE}/api/letterboxd/lists?${params}`).then((r) => r.json());
+      const data = await fetch(`${API_BASE}/api/letterboxd/films?${params}`).then((r) => r.json());
+      state.items = reset ? data.films || [] : [...state.items, ...(data.films || [])];
+      state.hasMore = Boolean(data.hasMore);
+      els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? 0} stored films`;
+      renderFilmsCacheGrid();
     }
-
-    state.items = reset ? data.lists || [] : [...state.items, ...(data.lists || [])];
-    state.hasMore = Boolean(data.hasMore);
-    const modeNote = data.mode ? ` · mode: ${data.mode}` : '';
-    els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? state.items.length} lists${modeNote}`;
-    renderListsGrid();
-  } else {
-    const params = new URLSearchParams({
-      page: String(state.page),
-      limit: '24',
-      q: state.q,
-    });
-    const data = await fetch(`${API_BASE}/api/letterboxd/films?${params}`).then((r) => r.json());
-    state.items = reset ? data.films || [] : [...state.items, ...(data.films || [])];
-    state.hasMore = Boolean(data.hasMore);
-    els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? 0} stored films`;
-    renderFilmsCacheGrid();
+  } catch (err) {
+    const msg = err?.message || 'Failed to load items';
+    showToast(`Search error: ${msg}`);
+    if (reset) {
+      els.cardsGrid.innerHTML = `<div class="detail-box"><p style="color:var(--danger);margin:0 0 10px 0;">${esc(msg)}</p><button type="button" class="btn btn-sm btn-primary" id="retryLoadBtn">Retry</button></div>`;
+      document.getElementById('retryLoadBtn')?.addEventListener('click', () => loadItems(true));
+      els.resultSummary.textContent = 'Error loading results';
+    }
+  } finally {
+    if (els.heroSearchBtn) {
+      els.heroSearchBtn.disabled = false;
+      els.heroSearchBtn.textContent = 'Search Lists';
+    }
+    if (els.loadMoreBtn) {
+      els.loadMoreBtn.disabled = false;
+      els.loadMoreBtn.classList.toggle('hidden', !state.hasMore || Boolean(state.activeList));
+    }
   }
-
-  els.loadMoreBtn.classList.toggle('hidden', !state.hasMore);
 }
 
 function renderListsGrid() {
@@ -402,8 +444,13 @@ function renderFilmModal(f) {
 }
 
 // Event Listeners
+els.mobileMenuBtn?.addEventListener('click', openSidebar);
+els.sidebarCloseBtn?.addEventListener('click', closeSidebar);
+els.sidebarBackdrop?.addEventListener('click', closeSidebar);
+
 els.heroSearchForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  closeSidebar();
   state.q = els.heroSearchInput.value.trim();
   els.searchInput.value = state.q;
   state.tab = 'lists';
@@ -443,6 +490,7 @@ els.searchInput.addEventListener('input', () => {
 els.categoryList.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-cat]');
   if (!btn) return;
+  closeSidebar();
   state.category = btn.dataset.cat;
   state.tab = 'lists';
   els.tabListsBtn.classList.add('active');
@@ -511,6 +559,7 @@ els.listDetailView.addEventListener('click', async (e) => {
 
 els.scrapeForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  closeSidebar();
   const url = els.scrapeUrlInput.value.trim();
   const category = els.scrapeCatInput.value.trim();
   if (!url) return;
@@ -643,6 +692,7 @@ function buildCollectorSnippet() {
 }
 
 els.openCollectorBtn.addEventListener('click', () => {
+  closeSidebar();
   els.collectorCode.textContent = buildCollectorSnippet();
   els.collectorModal.classList.remove('hidden');
 });

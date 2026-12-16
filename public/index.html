@@ -2,40 +2,47 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Letterboxd & API Backend Explorer</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
+      <button type="button" class="btn btn-sm mobile-menu-btn" id="mobileMenuBtn" aria-label="Open filters and tools">☰ Filters</button>
       <span class="dots">
         <span class="dot orange"></span>
         <span class="dot green"></span>
         <span class="dot blue"></span>
       </span>
-      <span>Letterboxd Metadata & Sync Explorer</span>
+      <span class="brand-title">Letterboxd Metadata & Sync Explorer</span>
     </div>
 
     <div class="topbar-stats" id="topStats">
       <span class="stat-pill">Lists: <strong id="statLists">—</strong></span>
       <span class="stat-pill">Synced: <strong id="statSynced">—</strong></span>
-      <span class="stat-pill">Films Mapped: <strong id="statFilms">—</strong></span>
+      <span class="stat-pill">Films: <strong id="statFilms">—</strong></span>
     </div>
 
     <div class="topbar-actions">
       <button type="button" class="live-pill" id="toggleSseBtn" title="Toggle real-time event feed">
         <span class="pulse"></span>
-        <span id="sseStatusText">Live SSE</span>
+        <span id="sseStatusText">SSE</span>
       </button>
       <a class="btn btn-sm" href="/health">Health</a>
       <a class="btn btn-sm" href="/admin">Admin</a>
-      <a class="btn btn-primary" href="/docs">API Studio (/docs)</a>
+      <a class="btn btn-primary btn-sm-desktop" href="/docs">API Studio</a>
     </div>
   </header>
 
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
   <div class="layout">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebarDrawer">
+      <div class="sidebar-mobile-head">
+        <span style="font-weight:700;font-size:14px;">Filters &amp; Sync Tools</span>
+        <button type="button" class="btn btn-sm" id="sidebarCloseBtn">Close</button>
+      </div>
       <div class="panel-block">
         <h3>Search Lists / Films</h3>
         <div class="col-gap">
