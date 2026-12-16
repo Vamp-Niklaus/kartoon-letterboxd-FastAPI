@@ -88,9 +88,10 @@ def test_endpoints_health_ui_and_admin_token_first_seen():
         assert lo.json()["collection"] == "lists-only"
         assert lo.json()["total"] >= 100
 
-        lst = client.get("/api/letterboxd/lists?limit=5")
+        lst = client.get("/api/letterboxd/lists?limit=5&onlyRendered=true")
         assert lst.status_code == 200
         assert len(lst.json()["lists"]) == 5
+        assert all(item.get("previewImages") for item in lst.json()["lists"])
 
         # Admin password-only auth
         assert client.get("/api/admin/kartoons-tokens").status_code == 401

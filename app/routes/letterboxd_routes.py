@@ -245,11 +245,14 @@ def get_categories():
                     "$group": {
                         "_id": "$directoryUser",
                         "totalLists": {"$sum": 1},
+                        "renderedLists": {
+                            "$sum": {"$cond": [{"$gt": [{"$size": {"$ifNull": ["$previewImages", []]}}, 0]}, 1, 0]}
+                        },
                         "syncedLists": {"$sum": {"$cond": [{"$gt": ["$expectedCount", 0]}, 1, 0]}},
                         "totalFilms": {"$sum": "$expectedCount"},
                     }
                 },
-                {"$sort": {"totalLists": -1}},
+                {"$sort": {"renderedLists": -1, "totalLists": -1}},
             ]
         )
     )
@@ -258,6 +261,7 @@ def get_categories():
             {
                 "category": c.get("_id") or "other",
                 "totalLists": c.get("totalLists", 0),
+                "renderedLists": c.get("renderedLists", 0),
                 "syncedLists": c.get("syncedLists", 0),
                 "totalFilms": c.get("totalFilms", 0),
             }
@@ -273,6 +277,7 @@ def list_collections(
     q: str = "",
     category: str = "",
     directoryUser: str = "",
+    onlyRendered: bool = False,
     live: bool = False,
     x_letterboxd_cookie: str = Header(default=""),
     x_letterboxd_ua: str = Header(default=""),
@@ -281,6 +286,7 @@ def list_collections(
         q=q,
         category=category,
         directory_user=directoryUser,
+        only_rendered=onlyRendered,
         page=page,
         limit=limit,
         live=live,

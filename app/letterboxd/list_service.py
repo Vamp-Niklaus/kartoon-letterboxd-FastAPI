@@ -645,6 +645,7 @@ def search_lists(
     q: str = "",
     category: str = "",
     directory_user: str = "",
+    only_rendered: bool = False,
     page: int = 1,
     limit: int = 24,
     live: bool = False,
@@ -657,6 +658,8 @@ def search_lists(
     offset = (page - 1) * limit
 
     flt: dict = {}
+    if only_rendered:
+        flt["previewImages.0"] = {"$exists": True}
     if clean_user:
         flt["directoryUser"] = clean_user
     if category:

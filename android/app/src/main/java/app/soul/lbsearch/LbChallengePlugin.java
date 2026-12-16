@@ -45,6 +45,7 @@ public class LbChallengePlugin extends Plugin {
     private Runnable poller;
     private boolean finished = false;
     private boolean overlayShown = false;
+    private boolean hydratingStarted = false;
     private long startedAtMs = 0L;
     private long firstChallengeSeenAtMs = 0L;
     private long settledCandidateAtMs = 0L;
@@ -76,6 +77,7 @@ public class LbChallengePlugin extends Plugin {
             cleanupViews();
             finished = false;
             overlayShown = false;
+            hydratingStarted = false;
             startedAtMs = System.currentTimeMillis();
             firstChallengeSeenAtMs = 0L;
             settledCandidateAtMs = 0L;
@@ -114,18 +116,18 @@ public class LbChallengePlugin extends Plugin {
         ViewGroup content = activity.findViewById(android.R.id.content);
         if (content == null) return;
         hiddenHost = new FrameLayout(activity);
-        hiddenHost.setAlpha(0f);
+        // Keep inside viewport bounds behind Capacitor's opaque main WebView so Chromium
+        // IntersectionObserver & LazyPoster hydrate normally while staying completely hidden.
+        hiddenHost.setAlpha(0.005f);
         hiddenHost.setClickable(false);
         hiddenHost.setFocusable(false);
         hiddenHost.setEnabled(false);
         hiddenHost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        // Keep offscreen rather than View.GONE so Chromium JS/AJAX runs unthrottled.
-        hiddenHost.setTranslationX(50000f);
         hiddenHost.addView(webView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        content.addView(hiddenHost, new FrameLayout.LayoutParams(
+        content.addView(hiddenHost, 0, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
@@ -283,6 +285,24 @@ public class LbChallengePlugin extends Plugin {
                     }
 
                     if (searchDone && !spin) {
+                        if ("search".equals(waitMode) || "list".equals(waitMode)) {
+                            if (!hydratingStarted) {
+                                hydratingStarted = true;
+                                startPosterHydration();
+                                handler.postDelayed(poller, 350L);
+                                return;
+                            }
+                            webView.evaluateJavascript("Boolean(window.__lbHydratedReady)", doneVal -> {
+                                if (finished || webView == null) return;
+                                if ("true".equals(doneVal) || (now - startedAtMs) >= MAX_HIDDEN_WAIT_MS) {
+                                    captureHtmlAndFinish(call);
+                                } else {
+                                    handler.postDelayed(poller, 250L);
+                                }
+                            });
+                            return;
+                        }
+
                         if (settledCandidateAtMs == 0L) {
                             settledCandidateAtMs = now;
                             handler.postDelayed(poller, 300L);
@@ -302,6 +322,57 @@ public class LbChallengePlugin extends Plugin {
             }
         };
         handler.postDelayed(poller, POLL_INTERVAL_MS);
+    }
+
+    /**
+     * Resolves Letterboxd LazyPoster placeholders (/film/<slug>/poster/std/70/?k=...)
+     * directly inside the authenticated WebView before reading outerHTML.
+     */
+    private void startPosterHydration() {
+        if (webView == null) return;
+        final String hydrateScript =
+            "(async function(){" +
+            "  try {" +
+            "    var nodes = Array.from(document.querySelectorAll('div.react-component[data-component-class=\"LazyPoster\"]'));" +
+            "    var tasks = [];" +
+            "    for (var i = 0; i < nodes.length; i++) {" +
+            "      var node = nodes[i];" +
+            "      var img = node.querySelector('img');" +
+            "      var curSrc = img ? (img.getAttribute('src') || '') : '';" +
+            "      if (curSrc.indexOf('ltrbxd.com/resized') !== -1) continue;" +
+            "      var slug = node.getAttribute('data-item-slug') || '';" +
+            "      var rawMeta = node.getAttribute('data-resolvable-poster-path') || '';" +
+            "      if (!slug || !rawMeta) continue;" +
+            "      var k = '';" +
+            "      try { k = JSON.parse(rawMeta).cacheBustingKey || ''; } catch(e){}" +
+            "      if (!k) continue;" +
+            "      tasks.push({ img: img, url: 'https://letterboxd.com/film/' + encodeURIComponent(slug) + '/poster/std/70/?k=' + encodeURIComponent(k) });" +
+            "    }" +
+            "    var idx = 0;" +
+            "    async function worker() {" +
+            "      while (idx < tasks.length) {" +
+            "        var t = tasks[idx++];" +
+            "        try {" +
+            "          var r = await fetch(t.url, { credentials: 'include' });" +
+            "          if (r.ok) {" +
+            "            var d = await r.json();" +
+            "            var best = d.url2x || d.url || '';" +
+            "            if (best && t.img) {" +
+            "              t.img.setAttribute('src', best);" +
+            "              if (d.url2x) t.img.setAttribute('srcset', d.url2x + ' 2x');" +
+            "            }" +
+            "          }" +
+            "        } catch(e){}" +
+            "      }" +
+            "    }" +
+            "    var workers = [];" +
+            "    var concurrency = Math.min(16, tasks.length);" +
+            "    for (var w = 0; w < concurrency; w++) workers.push(worker());" +
+            "    await Promise.race([Promise.all(workers), new Promise(function(ok){ setTimeout(ok, 4500); })]);" +
+            "  } catch(e){}" +
+            "  window.__lbHydratedReady = true;" +
+            "})();";
+        webView.evaluateJavascript(hydrateScript, null);
     }
 
     private void captureHtmlAndFinish(PluginCall call) {

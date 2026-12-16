@@ -30,6 +30,7 @@ const els = {
   liveSummary: document.getElementById('liveSummary'),
   liveGrid: document.getElementById('liveGrid'),
   loadMoreLiveBtn: document.getElementById('loadMoreLiveBtn'),
+  curatedSection: document.getElementById('curatedSection'),
   curatedSectionTitle: document.getElementById('curatedSectionTitle'),
   curatedSummary: document.getElementById('curatedSummary'),
   curatedGrid: document.getElementById('curatedGrid'),
@@ -84,16 +85,18 @@ async function loadUserPills() {
   try {
     const res = await sdk.getCurators();
     const cats = res.categories || [];
-    const total = cats.reduce((sum, c) => sum + (c.totalLists || 0), 0);
-    els.statLists.textContent = total.toLocaleString();
+    const totalRendered = cats.reduce((sum, c) => sum + (c.renderedLists || 0), 0);
+    const totalAll = cats.reduce((sum, c) => sum + (c.totalLists || 0), 0);
+    els.statLists.textContent = `${totalRendered.toLocaleString()} / ${totalAll.toLocaleString()}`;
 
+    const visibleCats = cats.filter((c) => (c.renderedLists || 0) > 0 || c.category === state.directoryUser);
     els.userPills.innerHTML = [
       `<button type="button" class="user-pill ${state.directoryUser === '' ? 'active' : ''}" data-user="">
-        <span>All Lists</span><span class="count">${total}</span>
+        <span>All Rendered</span><span class="count">${totalRendered}</span>
       </button>`,
-      ...cats.map(
+      ...visibleCats.map(
         (c) => `<button type="button" class="user-pill ${state.directoryUser === c.category ? 'active' : ''}" data-user="${esc(c.category)}">
-          <span>@${esc(c.category)}</span><span class="count">${c.totalLists}</span>
+          <span>@${esc(c.category)}</span><span class="count">${c.renderedLists || 0}</span>
         </button>`
       ),
     ].join('');
@@ -140,30 +143,36 @@ function renderSections() {
   els.browseFeedView.classList.remove('hidden');
 
   if (isSearching) {
+    // When searching, show ONLY live rendered Letterboxd search results (no lists-only cards).
     els.liveSection.classList.remove('hidden');
+    els.curatedSection.classList.add('hidden');
+    els.userPills.classList.add('hidden');
+
     els.liveSummary.textContent = state.live.lists.length
-      ? `${state.live.lists.length} results · ${state.live.mode || 'live'}`
+      ? `${state.live.lists.length} rendered results · ${state.live.mode || 'live'}`
       : state.live.error
         ? `Live unavailable (${state.live.error})`
-        : '0 live matches';
+        : '0 rendered live matches';
 
     els.liveGrid.innerHTML = state.live.lists.length
       ? state.live.lists.map((l, i) => renderCardHtml(l, 'live', i)).join('')
-      : `<div style="color:var(--text-muted);padding:14px;">No live Letterboxd results loaded for this query.</div>`;
+      : `<div style="color:var(--text-muted);padding:14px;">No rendered Letterboxd search results found for this query.</div>`;
     els.loadMoreLiveBtn.classList.toggle('hidden', !state.live.hasMore);
-  } else {
-    els.liveSection.classList.add('hidden');
+    return;
   }
 
-  els.curatedSectionTitle.textContent = isSearching ? 'Curated Matches (lists-only)' : 'Curated Collections';
+  // Default home view: show ONLY properly poster-rendered `lists-only` cards.
+  els.liveSection.classList.add('hidden');
+  els.curatedSection.classList.remove('hidden');
+  els.userPills.classList.remove('hidden');
+
+  els.curatedSectionTitle.textContent = 'Curated Collections (lists-only)';
   const curatedTotal = state.curated.total ? state.curated.total.toLocaleString() : state.curated.lists.length;
-  els.curatedSummary.textContent = isSearching
-    ? `${state.curated.lists.length} of ${curatedTotal} matching curated lists`
-    : `Showing ${state.curated.lists.length} of ${curatedTotal} lists${state.directoryUser ? ` · @${state.directoryUser}` : ''}`;
+  els.curatedSummary.textContent = `Showing ${state.curated.lists.length} of ${curatedTotal} rendered lists${state.directoryUser ? ` · @${state.directoryUser}` : ''}`;
 
   els.curatedGrid.innerHTML = state.curated.lists.length
     ? state.curated.lists.map((l, i) => renderCardHtml(l, 'curated', i)).join('')
-    : `<div style="color:var(--text-muted);padding:16px;">No matching lists in curated catalog.</div>`;
+    : `<div style="color:var(--text-muted);padding:16px;">No poster-rendered lists yet for this filter.</div>`;
   els.loadMoreCuratedBtn.classList.toggle('hidden', !state.curated.hasMore);
 }
 
@@ -176,12 +185,17 @@ async function runSearchOrBrowse(reset = true) {
     els.listDetailView.classList.add('hidden');
     els.browseFeedView.classList.remove('hidden');
     els.challengeBanner.classList.add('hidden');
-    els.curatedGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Loading...</div>`;
+
     if (state.q) {
+      els.curatedSection.classList.add('hidden');
+      els.userPills.classList.add('hidden');
       els.liveSection.classList.remove('hidden');
-      els.liveGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Fetching live Letterboxd results...</div>`;
+      els.liveGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Searching Letterboxd &amp; rendering posters...</div>`;
     } else {
       els.liveSection.classList.add('hidden');
+      els.curatedSection.classList.remove('hidden');
+      els.userPills.classList.remove('hidden');
+      els.curatedGrid.innerHTML = `<div style="color:var(--text-muted);padding:18px;">Loading lists-only catalog...</div>`;
     }
   }
 
@@ -190,22 +204,37 @@ async function runSearchOrBrowse(reset = true) {
   els.heroSearchBtn.textContent = state.q ? 'Searching...' : 'Loading...';
 
   try {
-    const res = await sdk.search({
-      query: state.q,
-      page: 1,
-      limit: 24,
-      directoryUser: state.directoryUser,
-    });
-
-    state.curated = { ...res.curated, page: 1 };
-    state.live = { ...res.live, page: 1 };
-
-    if (res.live.challengeRequired && res.live.challengeUrl) {
-      renderChallengeBanner(res.live.challengeUrl, `Live verification needed for "${state.q}"`);
+    if (state.q) {
+      const liveRes = await sdk.searchLiveOnly(state.q, { page: 1, limit: 24 });
+      const renderedOnly = (liveRes.lists || []).filter((l) => Array.isArray(l.previewImages) && l.previewImages.length > 0);
+      state.live = {
+        ...liveRes,
+        page: 1,
+        lists: renderedOnly,
+      };
+      if (liveRes.challengeRequired && liveRes.challengeUrl) {
+        renderChallengeBanner(liveRes.challengeUrl, `Live verification needed for "${state.q}"`);
+      }
+    } else {
+      const curatedRes = await sdk.browseCatalog({
+        page: 1,
+        limit: 24,
+        directoryUser: state.directoryUser,
+        onlyRendered: true,
+      });
+      state.curated = {
+        ...curatedRes,
+        page: 1,
+        lists: (curatedRes.lists || []).filter((l) => Array.isArray(l.previewImages) && l.previewImages.length > 0),
+      };
     }
     renderSections();
   } catch (err) {
-    showToast(err?.message || 'Search failed');
+    showToast(err?.message || 'Request failed');
+    if (state.q) {
+      els.liveGrid.innerHTML = `<div class="detail-box"><p style="color:var(--danger);margin:0 0 10px 0;">${esc(err?.message || 'Search failed')}</p><button type="button" class="btn btn-sm btn-primary" id="retryLiveBtn">Retry</button></div>`;
+      document.getElementById('retryLiveBtn')?.addEventListener('click', () => runSearchOrBrowse(true));
+    }
   } finally {
     els.heroSearchBtn.disabled = false;
     els.heroSearchBtn.textContent = 'Search Lists';
@@ -220,13 +249,14 @@ async function loadMoreCurated() {
       page: nextPage,
       limit: 24,
       directoryUser: state.directoryUser,
-      query: state.q,
+      onlyRendered: true,
     });
+    const rendered = (res.lists || []).filter((l) => Array.isArray(l.previewImages) && l.previewImages.length > 0);
     state.curated = {
       page: nextPage,
       total: res.total,
       hasMore: res.hasMore,
-      lists: [...state.curated.lists, ...res.lists],
+      lists: [...state.curated.lists, ...rendered],
     };
     renderSections();
   } catch (err) {
@@ -242,10 +272,11 @@ async function loadMoreLive() {
   try {
     const nextPage = state.live.page + 1;
     const res = await sdk.searchLiveOnly(state.q, { page: nextPage, limit: 24 });
+    const rendered = (res.lists || []).filter((l) => Array.isArray(l.previewImages) && l.previewImages.length > 0);
     state.live = {
       ...res,
       page: nextPage,
-      lists: [...state.live.lists, ...res.lists],
+      lists: [...state.live.lists, ...rendered],
     };
     if (res.challengeRequired && res.challengeUrl) {
       renderChallengeBanner(res.challengeUrl, `Live verification needed for "${state.q}"`);

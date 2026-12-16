@@ -47,11 +47,11 @@ function ownerFromListUrl(url = '') {
 
 function pickPosterSrc(img, wrap) {
   if (!img && !wrap) return '';
-  const srcset = (img?.getAttribute('srcset') || '').split(',')[0]?.trim().split(' ')[0] || '';
+  const srcset = (img?.getAttribute('srcset') || '').split(',')[0]?.trim().split(/\s+/)[0] || '';
   const candidates = [
+    srcset,
     img?.getAttribute('data-src'),
     img?.getAttribute('data-lazy-src'),
-    srcset,
     img?.getAttribute('src'),
     wrap?.getAttribute('data-poster-url'),
   ];
@@ -65,9 +65,10 @@ function pickPosterSrc(img, wrap) {
 function extractPostersFromContainer(el) {
   const images = [];
   if (!el) return images;
-  const imgs = el.querySelectorAll('.poster-list img, .film-poster img, img');
+  let imgs = el.querySelectorAll('figure ul.posterlist img.image, .posterset img.image, .poster.film-poster img.image, .poster-list img');
+  if (!imgs.length) imgs = el.querySelectorAll('img');
   for (const img of imgs) {
-    const wrap = img.closest('[data-film-slug], [data-target-link], [data-poster-url]');
+    const wrap = img.closest('[data-item-slug], [data-film-slug], [data-target-link], [data-poster-url]');
     const src = pickPosterSrc(img, wrap);
     if (!src || (!src.includes('ltrbxd') && !src.includes('tmdb') && !src.startsWith('http'))) continue;
     if (images.includes(src)) continue;
@@ -371,12 +372,13 @@ export function createLetterboxdSDK({ apiBase, getCookie = getLocalLetterboxdCoo
       return res.json();
     },
 
-    async browseCatalog({ page = 1, limit = 24, directoryUser = '', query = '' } = {}) {
+    async browseCatalog({ page = 1, limit = 24, directoryUser = '', query = '', onlyRendered = false } = {}) {
       const params = new URLSearchParams({
         page: String(page),
         limit: String(limit),
         q: String(query || ''),
         directoryUser: String(directoryUser || ''),
+        onlyRendered: String(Boolean(onlyRendered)),
         live: 'false',
       });
       const res = await fetch(`${base}/api/letterboxd/lists?${params}`);
@@ -437,10 +439,10 @@ export function createLetterboxdSDK({ apiBase, getCookie = getLocalLetterboxdCoo
      * Structured dual-source search returning clearly separated `curated` (`lists-only`)
      * and `live` (`/search/lists/<q>/`) blocks ready for drop-in app integration.
      */
-    async search({ query = '', page = 1, limit = 24, directoryUser = '' } = {}) {
+    async search({ query = '', page = 1, limit = 24, directoryUser = '', onlyRendered = false } = {}) {
       const cleanQ = String(query || '').trim();
       if (!cleanQ) {
-        const curated = await this.browseCatalog({ page, limit, directoryUser });
+        const curated = await this.browseCatalog({ page, limit, directoryUser, onlyRendered });
         return {
           query: '',
           page,
@@ -450,7 +452,7 @@ export function createLetterboxdSDK({ apiBase, getCookie = getLocalLetterboxdCoo
       }
 
       const [curatedRes, liveRes] = await Promise.allSettled([
-        this.browseCatalog({ page, limit, directoryUser, query: cleanQ }),
+        this.browseCatalog({ page, limit, directoryUser, query: cleanQ, onlyRendered }),
         this.searchLiveOnly(cleanQ, { page, limit }),
       ]);
 
