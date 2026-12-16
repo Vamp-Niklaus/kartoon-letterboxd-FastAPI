@@ -1,3 +1,10 @@
+DIRECTORY_TARGETS = [
+    {"name": "Letterboxd Official Lists", "baseUrl": "https://letterboxd.com/official/lists/", "startPage": 1, "endPage": 45, "category": "Official Lists"},
+    {"name": "Letterboxd Crew Lists", "baseUrl": "https://letterboxd.com/crew/lists/", "startPage": 1, "endPage": 83, "category": "Crew Lists"},
+    {"name": "Oscars Lists", "baseUrl": "https://letterboxd.com/oscars/lists/", "startPage": 1, "endPage": 6, "category": "Award Winners"},
+    {"name": "Festival de Cannes Lists", "baseUrl": "https://letterboxd.com/festival_cannes/lists/", "startPage": 1, "endPage": 2, "category": "Award Winners"},
+]
+
 CURATED_LETTERBOXD_LISTS = [
     # Award Winners
     {"name": "Academy Award for Best Picture", "url": "https://letterboxd.com/oscars/list/oscar-winning-films-best-picture/", "category": "Award Winners", "owner": "oscars", "expectedCount": 98},

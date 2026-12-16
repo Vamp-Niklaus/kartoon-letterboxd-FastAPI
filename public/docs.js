@@ -132,6 +132,28 @@ const ENDPOINTS = [
   },
   {
     group: 'Search & Client Ingest',
+    method: 'GET',
+    path: '/api/letterboxd/directories',
+    title: 'List Preset Directory Targets',
+    desc: 'Returns preset multi-page directory targets (Official 1..45, Crew 1..83, Oscars 1..6, Cannes 1..2).',
+  },
+  {
+    group: 'Search & Client Ingest',
+    method: 'POST',
+    path: '/api/letterboxd/crawl/directory',
+    title: 'Crawl Directory Pages (1..N)',
+    desc: 'Walks directory pages 1..N, stores all discovered collections, and queues full film scraping.',
+    body: {
+      baseUrl: 'https://letterboxd.com/official/lists/',
+      startPage: 1,
+      endPage: 45,
+      category: 'Official Lists',
+      autoScrape: true,
+      cookie: '',
+    },
+  },
+  {
+    group: 'Search & Client Ingest',
     method: 'POST',
     path: '/api/letterboxd/ingest/html',
     title: 'Ingest Client-Fetched HTML',

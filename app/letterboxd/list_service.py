@@ -278,11 +278,12 @@ def start_bulk_scrape_job(
     return serialize_doc(job_doc)
 
 
-def ingest_directory_html(html: str, *, category: str = "Discovered Lists") -> dict:
+def ingest_directory_html(html: str, *, category: str = "Discovered Lists", auto_scrape: bool = False) -> dict:
     parsed = parse_letterboxd_list_directory(html)
     lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
     now = datetime.now(timezone.utc)
     upserted = 0
+    to_scrape = []
 
     for item in parsed["results"]:
         res = lists_col.update_one(
@@ -315,8 +316,90 @@ def ingest_directory_html(html: str, *, category: str = "Discovered Lists") -> d
         )
         if res.upserted_id is not None:
             upserted += 1
+        if auto_scrape:
+            to_scrape.append({"url": item["url"], "category": category, "name": item["name"]})
 
-    return {"discovered": len(parsed["results"]), "upserted": upserted, "lists": parsed["results"], "nextUrl": parsed["nextUrl"]}
+    job = start_bulk_scrape_job(to_scrape, label=f"ingest-{slugify(category)}") if (auto_scrape and to_scrape) else None
+    return {
+        "discovered": len(parsed["results"]),
+        "upserted": upserted,
+        "lists": parsed["results"],
+        "nextUrl": parsed["nextUrl"],
+        "job": job,
+    }
+
+
+def crawl_directory_pages(
+    base_url: str,
+    *,
+    start_page: int = 1,
+    end_page: int = 10,
+    category: str = "Directory Lists",
+    auto_scrape: bool = True,
+    cookie_override: str = "",
+    user_agent_override: str = "",
+) -> dict:
+    """
+    Walks directory pages (e.g. https://letterboxd.com/official/lists/page/1/ .. page/45/),
+    discovers every collection, stores them in MongoDB, and optionally queues full film scraping.
+    """
+    clean_base = base_url.rstrip("/")
+    clean_base = re.sub(r"/page/\d+$", "", clean_base, flags=re.IGNORECASE) + "/"
+
+    pages_crawled = 0
+    total_discovered = 0
+    total_upserted = 0
+    discovered_targets: list[dict] = []
+    seen_urls: set[str] = set()
+    blocked = False
+    block_error = ""
+
+    for p in range(max(1, start_page), max(start_page, end_page) + 1):
+        page_url = clean_base if p == 1 else f"{clean_base}page/{p}/"
+        try:
+            html, _, _ = fetch_letterboxd_html(
+                page_url,
+                cookie_override=cookie_override,
+                user_agent_override=user_agent_override,
+            )
+        except CloudflareBlockedError as exc:
+            blocked = True
+            block_error = str(exc)
+            break
+
+        pages_crawled += 1
+        ing = ingest_directory_html(html, category=category, auto_scrape=False)
+        total_discovered += ing["discovered"]
+        total_upserted += ing["upserted"]
+
+        for lst in ing["lists"]:
+            if lst["url"] not in seen_urls:
+                seen_urls.add(lst["url"])
+                discovered_targets.append({"url": lst["url"], "category": category, "name": lst["name"]})
+
+        event_bus.publish(
+            "directory:progress",
+            {"baseUrl": clean_base, "page": p, "endPage": end_page, "discovered": total_discovered},
+        )
+
+        if not ing["nextUrl"] or ing["discovered"] == 0:
+            break
+        if settings.scrape_delay_ms > 0:
+            time.sleep(settings.scrape_delay_ms / 1000.0)
+
+    job = None
+    if auto_scrape and discovered_targets:
+        job = start_bulk_scrape_job(discovered_targets, label=f"directory-{slugify(category)}")
+
+    return {
+        "baseUrl": clean_base,
+        "pagesCrawled": pages_crawled,
+        "totalDiscovered": total_discovered,
+        "totalUpserted": total_upserted,
+        "cloudflareBlocked": blocked,
+        "error": block_error,
+        "job": job,
+    }
 
 
 def search_lists(*, q: str = "", category: str = "", page: int = 1, limit: int = 20, live: bool = False) -> dict:

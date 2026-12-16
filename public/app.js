@@ -27,6 +27,10 @@ const els = {
   scrapeBtn: document.getElementById('scrapeBtn'),
   sync5Btn: document.getElementById('sync5Btn'),
   syncAllBtn: document.getElementById('syncAllBtn'),
+  dirCrawlForm: document.getElementById('dirCrawlForm'),
+  dirPresetSelect: document.getElementById('dirPresetSelect'),
+  dirCookieInput: document.getElementById('dirCookieInput'),
+  dirCrawlBtn: document.getElementById('dirCrawlBtn'),
   tmdbForm: document.getElementById('tmdbForm'),
   tmdbInput: document.getElementById('tmdbInput'),
   tmdbResult: document.getElementById('tmdbResult'),
@@ -446,6 +450,37 @@ async function triggerCuratedSync(limit) {
 
 els.sync5Btn.addEventListener('click', () => triggerCuratedSync(5));
 els.syncAllBtn.addEventListener('click', () => triggerCuratedSync(0));
+
+els.dirCrawlForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const [baseUrl, startStr, endStr, category] = els.dirPresetSelect.value.split('|');
+  els.dirCrawlBtn.disabled = true;
+  els.dirCrawlBtn.textContent = 'Crawling...';
+  try {
+    const res = await fetch('/api/letterboxd/crawl/directory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl,
+        startPage: Number(startStr),
+        endPage: Number(endStr),
+        category,
+        autoScrape: true,
+        cookie: els.dirCookieInput.value.trim(),
+      }),
+    }).then((r) => r.json());
+    if (res.cloudflareBlocked && res.pagesCrawled === 0) {
+      showToast('Cloudflare blocked directory page — paste cf_clearance cookie or use /api/letterboxd/ingest/html');
+    } else {
+      showToast(`Discovered ${res.totalDiscovered} lists (${res.pagesCrawled} pages)`);
+      loadStatsAndCategories();
+      loadItems(true);
+    }
+  } finally {
+    els.dirCrawlBtn.disabled = false;
+    els.dirCrawlBtn.textContent = 'Crawl & Scrape All';
+  }
+});
 
 els.tmdbForm.addEventListener('submit', async (e) => {
   e.preventDefault();

@@ -9,10 +9,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.db import COLLECTIONS, get_db
+from app.letterboxd.curated_seeds import DIRECTORY_TARGETS
 from app.letterboxd.events import event_bus
 from app.letterboxd.film_resolver import resolve_letterboxd_film
 from app.letterboxd.http_client import CloudflareBlockedError
 from app.letterboxd.list_service import (
+    crawl_directory_pages,
     ensure_curated_seeds,
     ingest_directory_html,
     scrape_and_store_list,
@@ -51,6 +53,23 @@ class IngestHtmlRequest(BaseModel):
     url: str = ""
     kind: str = "directory"
     category: str = "Discovered Lists"
+    autoScrape: bool = False
+
+
+class CrawlDirectoryRequest(BaseModel):
+    baseUrl: str
+    startPage: int = 1
+    endPage: int = 10
+    category: str = "Directory Lists"
+    autoScrape: bool = True
+    cookie: str = ""
+    userAgent: str = ""
+
+
+class CrawlPresetsRequest(BaseModel):
+    autoScrape: bool = True
+    cookie: str = ""
+    userAgent: str = ""
 
 
 class TmdbMapRequest(BaseModel):
@@ -250,8 +269,43 @@ def ingest_html(body: IngestHtmlRequest):
         )
         return {"ok": True, "kind": "list", "parsedCount": len(parsed["items"]), "slug": identity["slug"]}
 
-    ingested = ingest_directory_html(body.html, category=body.category)
+    ingested = ingest_directory_html(body.html, category=body.category, auto_scrape=body.autoScrape)
     return {"ok": True, "kind": "directory", **ingested}
+
+
+@router.get("/letterboxd/directories")
+def get_directory_presets():
+    return {"directories": DIRECTORY_TARGETS}
+
+
+@router.post("/letterboxd/crawl/directory")
+def crawl_directory(body: CrawlDirectoryRequest):
+    return crawl_directory_pages(
+        body.baseUrl,
+        start_page=body.startPage,
+        end_page=body.endPage,
+        category=body.category,
+        auto_scrape=body.autoScrape,
+        cookie_override=body.cookie,
+        user_agent_override=body.userAgent,
+    )
+
+
+@router.post("/letterboxd/crawl/presets")
+def crawl_preset_directories(body: CrawlPresetsRequest):
+    results = []
+    for target in DIRECTORY_TARGETS:
+        res = crawl_directory_pages(
+            target["baseUrl"],
+            start_page=target["startPage"],
+            end_page=target["endPage"],
+            category=target["category"],
+            auto_scrape=body.autoScrape,
+            cookie_override=body.cookie,
+            user_agent_override=body.userAgent,
+        )
+        results.append({"name": target["name"], **res})
+    return {"ok": True, "results": results}
 
 
 @router.get("/letterboxd/films")

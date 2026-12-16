@@ -70,6 +70,20 @@
       </div>
 
       <div class="panel-block">
+        <h3>Crawl Directory (Pages 1..N)</h3>
+        <form id="dirCrawlForm" class="col-gap">
+          <select id="dirPresetSelect" class="input">
+            <option value="https://letterboxd.com/official/lists/|1|45|Official Lists">Official Lists (1..45)</option>
+            <option value="https://letterboxd.com/crew/lists/|1|83|Crew Lists">Crew Lists (1..83)</option>
+            <option value="https://letterboxd.com/oscars/lists/|1|6|Award Winners">Oscars Lists (1..6)</option>
+            <option value="https://letterboxd.com/festival_cannes/lists/|1|2|Award Winners">Cannes Lists (1..2)</option>
+          </select>
+          <input id="dirCookieInput" class="input" type="password" placeholder="Optional cf_clearance cookie" />
+          <button type="submit" class="btn btn-sm" id="dirCrawlBtn">Crawl & Scrape All</button>
+        </form>
+      </div>
+
+      <div class="panel-block">
         <h3>TMDB ID -> Letterboxd</h3>
         <form id="tmdbForm" class="row-gap">
           <input id="tmdbInput" class="input" type="number" placeholder="e.g. 27205" required />
