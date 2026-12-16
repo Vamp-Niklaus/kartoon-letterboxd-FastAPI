@@ -6,3 +6,11 @@ __pycache__/
 venv/
 .env
 *.log
+*.keystore
+*.jks
+dist-release/
+android-staging/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties

@@ -1,0 +1,103 @@
+const NATIVE_SESSION_KEY = 'lb_native_session';
+const DEFAULT_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+function getCap() {
+  return typeof window !== 'undefined' ? window.Capacitor : null;
+}
+
+export function isNativeCapacitor() {
+  return Boolean(getCap()?.isNativePlatform?.());
+}
+
+function getNativePlugins() {
+  const cap = getCap();
+  if (!cap) return { CapacitorHttp: null, LbChallenge: null };
+  const CapacitorHttp = cap.Plugins?.CapacitorHttp || cap.CapacitorHttp || null;
+  const LbChallenge =
+    cap.Plugins?.LbChallenge || (typeof cap.registerPlugin === 'function' ? cap.registerPlugin('LbChallenge') : null);
+  return { CapacitorHttp, LbChallenge };
+}
+
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(NATIVE_SESSION_KEY);
+    return raw ? JSON.parse(raw) : { cookie: '', userAgent: '' };
+  } catch {
+    return { cookie: '', userAgent: '' };
+  }
+}
+
+function saveSession(session) {
+  try {
+    localStorage.setItem(NATIVE_SESSION_KEY, JSON.stringify(session));
+  } catch {}
+}
+
+function headerValue(headers, name) {
+  if (!headers) return '';
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key ? String(headers[key]) : '';
+}
+
+function isChallenge(res) {
+  if (headerValue(res.headers, 'cf-mitigated') === 'challenge') return true;
+  const body = String(res.data || '');
+  return res.status === 403 && (body.includes('Just a moment') || body.includes('cf-turnstile') || body.includes('Verify you are human'));
+}
+
+async function requestOnce(CapacitorHttp, url, session) {
+  return CapacitorHttp.get({
+    url,
+    responseType: 'text',
+    headers: {
+      'User-Agent': session.userAgent || DEFAULT_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...(session.cookie ? { Cookie: session.cookie } : {}),
+    },
+  });
+}
+
+/**
+ * Native Capacitor Letterboxd HTML fetch:
+ * - Runs silently via CapacitorHttp (zero CORS, zero backend call).
+ * - If Cloudflare triggers a challenge, opens the visible LbChallenge WebView overlay
+ *   so the user completes it, captures cf_clearance + User-Agent, and retries.
+ */
+export async function fetchLetterboxdHtmlNative(url) {
+  const { CapacitorHttp, LbChallenge } = getNativePlugins();
+  if (!CapacitorHttp) {
+    throw new Error('CapacitorHttp plugin not available');
+  }
+
+  let session = loadSession();
+  let res = await requestOnce(CapacitorHttp, url, session);
+  if (!isChallenge(res)) {
+    return String(res.data || '');
+  }
+
+  if (!LbChallenge) {
+    throw new Error('Cloudflare challenge active and LbChallenge plugin is unavailable');
+  }
+
+  const solved = await LbChallenge.solve({ url });
+  session = {
+    cookie: solved?.cookie || '',
+    userAgent: solved?.userAgent || session.userAgent || DEFAULT_UA,
+  };
+  saveSession(session);
+
+  res = await requestOnce(CapacitorHttp, url, session);
+  if (isChallenge(res)) {
+    throw new Error('Cloudflare challenge still active after verification');
+  }
+  return String(res.data || '');
+}
+
+export function buildLetterboxdSearchUrl(query, page = 1) {
+  const q = encodeURIComponent(String(query || '').trim());
+  return page > 1
+    ? `https://letterboxd.com/search/lists/${q}/page/${page}/`
+    : `https://letterboxd.com/search/lists/${q}/`;
+}

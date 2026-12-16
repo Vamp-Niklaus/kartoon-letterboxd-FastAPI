@@ -1,4 +1,23 @@
+import {
+  buildLetterboxdSearchUrl,
+  fetchLetterboxdHtmlNative,
+  isNativeCapacitor,
+} from '/lb-native.js';
+
 const LOCAL_COOKIE_KEY = 'lb_local_cookie';
+const API_BASE_KEY = 'lb_api_base';
+export const DEFAULT_REMOTE_API_BASE = 'https://kl-fastapi.onrender.com';
+
+export function resolveDefaultApiBase() {
+  if (isNativeCapacitor()) {
+    try {
+      return (localStorage.getItem(API_BASE_KEY) || DEFAULT_REMOTE_API_BASE).replace(/\/+$/, '');
+    } catch {
+      return DEFAULT_REMOTE_API_BASE;
+    }
+  }
+  return '';
+}
 
 export function getLocalLetterboxdCookie() {
   try {
@@ -61,12 +80,14 @@ export function parseLetterboxdSearchHtmlClient(html) {
 }
 
 /**
- * Lightweight client-side helper for browser/SPA/Tauri/Capacitor integration.
+ * Lightweight client-side helper for browser/SPA/Capacitor integration.
  */
-export function createLetterboxdClient(apiBase = '') {
-  const base = String(apiBase || '').replace(/\/+$/, '');
+export function createLetterboxdClient(apiBase) {
+  const base = String(apiBase ?? resolveDefaultApiBase()).replace(/\/+$/, '');
 
   return {
+    apiBase: base,
+
     tmdbRedirectUrl(tmdbId) {
       return `https://letterboxd.com/tmdb/${encodeURIComponent(tmdbId)}`;
     },
@@ -89,16 +110,30 @@ export function createLetterboxdClient(apiBase = '') {
 
     /**
      * Client-first live Letterboxd search pipeline:
-     * 1. Attempts direct browser fetch to letterboxd.com/search/lists/<q>/page/<p>/ (no backend call).
-     * 2. If browser CORS blocks direct fetch or cookie is stored locally, falls back cleanly
-     *    to stateless relay using the client's localStorage cookie, or forwards any CAPTCHA/CF
-     *    challenge cleanly to the user.
+     * - On Capacitor Android APK: fetches directly via native CapacitorHttp + LbChallenge overlay (zero backend!).
+     * - On standard browser: tries direct fetch (works in extensions/Tauri), falls back to backend live relay.
      */
     async searchLiveLetterboxd(q, { page = 1, limit = 20 } = {}) {
       const cleanQ = String(q || '').trim();
-      const targetUrl = `https://letterboxd.com/search/lists/${encodeURIComponent(cleanQ)}/page/${page}/`;
+      const targetUrl = buildLetterboxdSearchUrl(cleanQ, page);
 
-      // Attempt 1: Pure client-side fetch (works natively in Tauri/Capacitor/extension with zero backend call)
+      // Native Capacitor Android path: zero backend call, WebView overlay on CF challenge
+      if (isNativeCapacitor()) {
+        const html = await fetchLetterboxdHtmlNative(targetUrl);
+        const parsed = parseLetterboxdSearchHtmlClient(html);
+        return {
+          query: cleanQ,
+          page,
+          total: parsed.lists.length,
+          lists: parsed.lists,
+          hasMore: parsed.hasMore,
+          challengeRequired: false,
+          challengeUrl: targetUrl,
+          mode: 'native-capacitor',
+        };
+      }
+
+      // Direct browser fetch (works in CORS-free contexts like Tauri / extensions)
       try {
         const direct = await fetch(targetUrl, { credentials: 'include' });
         if (direct.status === 403) {
@@ -138,10 +173,9 @@ export function createLetterboxdClient(apiBase = '') {
           };
         }
       } catch {
-        // Standard web tab CORS block -> fall through to stateless local-cookie search
+        // Standard web tab CORS block -> fall through to stateless local-cookie backend relay
       }
 
-      // Attempt 2: Use user's localStorage cookie via stateless header (never persisted on server)
       const localCookie = getLocalLetterboxdCookie();
       const headers = {};
       if (localCookie) {

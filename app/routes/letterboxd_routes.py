@@ -398,10 +398,26 @@ def get_film(slug: str, refresh: bool = False):
 
 
 @router.get("/letterboxd/tmdb/{tmdb_id}")
-def lookup_tmdb(tmdb_id: int):
+def lookup_tmdb(tmdb_id: int, resolve: bool = True):
     if tmdb_id <= 0:
         raise HTTPException(status_code=400, detail="Valid numeric tmdbId is required")
     film = get_db()[COLLECTIONS["LETTERBOXD_FILMS"]].find_one({"tmdbId": tmdb_id})
+    if not film and resolve:
+        # Attempt server-side redirect resolution via https://letterboxd.com/tmdb/<id>
+        try:
+            import httpx
+            from app.config import settings
+            with httpx.Client(follow_redirects=False, timeout=8.0) as client:
+                r = client.get(
+                    f"https://letterboxd.com/tmdb/{tmdb_id}",
+                    headers={"User-Agent": settings.letterboxd_user_agent},
+                )
+                loc = r.headers.get("location", "")
+                m = re.search(r"/film/([^/]+)/?", loc)
+                if m:
+                    film = resolve_letterboxd_film(m.group(1), refresh=False)
+        except Exception:
+            pass
     return {
         "tmdbId": tmdb_id,
         "mapped": bool(film),

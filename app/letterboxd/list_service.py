@@ -4,6 +4,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from pymongo import ASCENDING, DESCENDING
 
@@ -523,7 +524,8 @@ def search_lists(
     live_has_next = False
 
     if live and clean_q:
-        search_url = f"https://letterboxd.com/search/lists/{clean_q}/page/{page}/"
+        encoded_q = quote(clean_q, safe="")
+        search_url = f"https://letterboxd.com/search/lists/{encoded_q}/page/{page}/"
         try:
             html, _, _ = fetch_letterboxd_html(
                 search_url,
@@ -533,10 +535,29 @@ def search_lists(
             ingested = ingest_directory_html(html, category=f"Search: {clean_q}")
             live_discovered = ingested["lists"]
             live_has_next = bool(ingested["nextUrl"])
+            if live_discovered:
+                # Return the exact Letterboxd search page results directly (merged with any existing DB movies/status)
+                slugs = [d["slug"] for d in live_discovered]
+                existing_map = {
+                    doc["slug"]: serialize_doc(doc)
+                    for doc in lists_col.find({"slug": {"$in": slugs}})
+                }
+                ordered_lists = [existing_map.get(d["slug"]) or {**d, "expectedCount": d.get("movieCount", 0), "movieCount": 0, "syncStatus": "pending", "movies": []} for d in live_discovered]
+                return {
+                    "query": clean_q,
+                    "page": page,
+                    "limit": limit,
+                    "total": len(ordered_lists),
+                    "hasMore": live_has_next,
+                    "liveSearchBlocked": False,
+                    "clientSearchUrl": search_url,
+                    "liveDiscoveredCount": len(live_discovered),
+                    "lists": ordered_lists,
+                }
         except CloudflareBlockedError:
             live_blocked = True
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[LiveSearch] Error querying {search_url}: {exc}")
 
     flt: dict = {}
     if category:
@@ -567,7 +588,7 @@ def search_lists(
         "total": total,
         "hasMore": (offset + len(docs) < total) or live_has_next,
         "liveSearchBlocked": live_blocked,
-        "clientSearchUrl": f"https://letterboxd.com/search/lists/{clean_q}/page/{page}/" if clean_q else None,
+        "clientSearchUrl": f"https://letterboxd.com/search/lists/{quote(clean_q, safe='')}/page/{page}/" if clean_q else None,
         "liveDiscoveredCount": len(live_discovered),
         "lists": [serialize_doc(d) for d in docs],
     }

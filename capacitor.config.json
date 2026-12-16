@@ -1,0 +1,16 @@
+{
+  "appId": "app.soul.lbsearch",
+  "appName": "LB Search",
+  "webDir": "public",
+  "backgroundColor": "#0a0d12",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true,
+    "allowNavigation": ["*"]
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

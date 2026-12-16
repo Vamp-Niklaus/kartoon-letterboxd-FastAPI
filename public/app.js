@@ -2,9 +2,10 @@ import {
   createLetterboxdClient,
   getLocalLetterboxdCookie,
   setLocalLetterboxdCookie,
-} from '/client/letterboxd-client.js';
+} from '/letterboxd-client.js';
 
-const client = createLetterboxdClient('');
+const client = createLetterboxdClient();
+const API_BASE = client.apiBase;
 
 const state = {
   tab: 'lists', // 'lists' | 'films'
@@ -103,8 +104,8 @@ function posterImgUrl(path) {
 
 async function loadStatsAndCategories() {
   const [catsRes, filmsRes] = await Promise.all([
-    fetch('/api/letterboxd/categories').then((r) => r.json()),
-    fetch('/api/letterboxd/films?limit=1').then((r) => r.json()),
+    fetch(`${API_BASE}/api/letterboxd/categories`).then((r) => r.json()),
+    fetch(`${API_BASE}/api/letterboxd/films?limit=1`).then((r) => r.json()),
   ]);
 
   const cats = catsRes.categories || [];
@@ -164,7 +165,7 @@ async function loadItems(reset = true) {
         category: state.category,
         live: 'false',
       });
-      data = await fetch(`/api/letterboxd/lists?${params}`).then((r) => r.json());
+      data = await fetch(`${API_BASE}/api/letterboxd/lists?${params}`).then((r) => r.json());
     }
 
     state.items = reset ? data.lists || [] : [...state.items, ...(data.lists || [])];
@@ -178,7 +179,7 @@ async function loadItems(reset = true) {
       limit: '24',
       q: state.q,
     });
-    const data = await fetch(`/api/letterboxd/films?${params}`).then((r) => r.json());
+    const data = await fetch(`${API_BASE}/api/letterboxd/films?${params}`).then((r) => r.json());
     state.items = reset ? data.films || [] : [...state.items, ...(data.films || [])];
     state.hasMore = Boolean(data.hasMore);
     els.resultSummary.textContent = `Showing ${state.items.length} of ${data.total ?? 0} stored films`;
@@ -271,7 +272,7 @@ async function openListDetail(slug, fallbackUrl = '') {
   els.listDetailView.innerHTML = `<div class="detail-box">Loading / syncing <code>${esc(slug)}</code> in real time...</div>`;
 
   try {
-    const res = await fetch(`/api/letterboxd/lists/${encodeURIComponent(slug)}`);
+    const res = await fetch(`${API_BASE}/api/letterboxd/lists/${encodeURIComponent(slug)}`);
     let doc = await res.json();
     if (res.status === 404 && fallbackUrl) {
       const scraped = await client.scrapeOrRefreshList(fallbackUrl, { category: 'Live Letterboxd Search', resolveLimit: 5 });
@@ -366,7 +367,7 @@ async function openFilmModal(filmSlug) {
   els.filmModalBody.innerHTML = `<div style="color:var(--text-muted);">Loading full film metadata...</div>`;
 
   try {
-    const f = await fetch(`/api/letterboxd/films/${encodeURIComponent(filmSlug)}`).then((r) => r.json());
+    const f = await fetch(`${API_BASE}/api/letterboxd/films/${encodeURIComponent(filmSlug)}`).then((r) => r.json());
     renderFilmModal(f);
   } catch (err) {
     els.filmModalBody.innerHTML = `<div style="color:var(--danger);">${esc(err.message)}</div>`;
@@ -493,7 +494,7 @@ els.listDetailView.addEventListener('click', async (e) => {
     e.target.disabled = true;
     e.target.textContent = 'Refreshing...';
     try {
-      const res = await fetch(`/api/letterboxd/lists/${encodeURIComponent(state.activeList.slug)}/refresh`, { method: 'POST' }).then((r) => r.json());
+      const res = await fetch(`${API_BASE}/api/letterboxd/lists/${encodeURIComponent(state.activeList.slug)}/refresh`, { method: 'POST' }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
       state.activeList = res.list;
       renderListDetail();
@@ -531,7 +532,7 @@ els.scrapeForm.addEventListener('submit', async (e) => {
 });
 
 async function triggerCuratedSync(limit, resolveLimit = 5) {
-  const res = await fetch('/api/letterboxd/sync/pending', {
+  const res = await fetch(`${API_BASE}/api/letterboxd/sync/pending`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ limit, resolveLimit }),
@@ -658,7 +659,7 @@ els.uploadDiscoveredInput.addEventListener('change', async (e) => {
   if (!file) return;
   try {
     const lists = JSON.parse(await file.text());
-    const res = await fetch('/api/letterboxd/ingest/json', {
+    const res = await fetch(`${API_BASE}/api/letterboxd/ingest/json`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lists, autoScrape: true, resolveLimit: 5 }),
@@ -681,7 +682,7 @@ els.dirCrawlForm.addEventListener('submit', async (e) => {
   els.dirCrawlBtn.disabled = true;
   els.dirCrawlBtn.textContent = 'Crawling...';
   try {
-    const res = await fetch('/api/letterboxd/crawl/directory', {
+    const res = await fetch(`${API_BASE}/api/letterboxd/crawl/directory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -730,7 +731,7 @@ els.filmRefreshBtn.addEventListener('click', async () => {
   if (!state.activeFilmSlug) return;
   els.filmRefreshBtn.disabled = true;
   try {
-    const f = await fetch(`/api/letterboxd/films/${encodeURIComponent(state.activeFilmSlug)}?refresh=true`).then((r) => r.json());
+    const f = await fetch(`${API_BASE}/api/letterboxd/films/${encodeURIComponent(state.activeFilmSlug)}?refresh=true`).then((r) => r.json());
     renderFilmModal(f);
     showToast('Film metadata refreshed');
   } finally {
