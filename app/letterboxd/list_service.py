@@ -296,6 +296,72 @@ def start_bulk_scrape_job(
     return serialize_doc(job_doc)
 
 
+def ingest_discovered_lists(items: list[dict], *, default_category: str = "Discovered Lists", auto_scrape: bool = True, resolve_limit: int = 5) -> dict:
+    from pymongo import UpdateOne
+
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    now = datetime.now(timezone.utc)
+    ops = []
+    to_scrape = []
+    seen: set[str] = set()
+
+    for raw in items:
+        raw_url = (raw.get("url") or "").strip()
+        if not raw_url or "/list/" not in raw_url:
+            continue
+        identity = extract_list_identity(raw_url)
+        if identity["slug"] in seen:
+            continue
+        seen.add(identity["slug"])
+
+        name = (raw.get("name") or "").strip() or identity["listSlug"].replace("-", " ")
+        owner = (raw.get("owner") or "").strip() or identity["owner"]
+        cat = (raw.get("category") or "").strip() or default_category
+        expected = int(raw.get("movieCount") or raw.get("expectedCount") or 0)
+        desc = (raw.get("description") or "").strip()
+
+        ops.append(
+            UpdateOne(
+                {"slug": identity["slug"]},
+                {
+                    "$set": {
+                        "name": name,
+                        "owner": owner,
+                        "description": desc,
+                        "expectedCount": expected,
+                        "updatedAt": now,
+                    },
+                    "$setOnInsert": {
+                        "slug": identity["slug"],
+                        "listSlug": identity["listSlug"],
+                        "shortSlug": slugify(name),
+                        "url": identity["url"],
+                        "category": cat,
+                        "source": "letterboxd",
+                        "username": "letterboxd",
+                        "banner": "",
+                        "movieCount": 0,
+                        "movies": [],
+                        "syncStatus": "pending",
+                        "lastSyncedAt": None,
+                        "createdAt": now,
+                    },
+                },
+                upsert=True,
+            )
+        )
+        if auto_scrape:
+            to_scrape.append({"url": identity["url"], "category": cat, "name": name})
+
+    upserted = 0
+    if ops:
+        res = lists_col.bulk_write(ops, ordered=False)
+        upserted = res.upserted_count
+
+    job = start_bulk_scrape_job(to_scrape, label=f"ingest-{slugify(default_category)}", resolve_limit=resolve_limit) if (auto_scrape and to_scrape) else None
+    return {"discovered": len(seen), "upserted": upserted, "job": job}
+
+
 def ingest_directory_html(html: str, *, category: str = "Discovered Lists", auto_scrape: bool = False, resolve_limit: int = 5) -> dict:
     parsed = parse_letterboxd_list_directory(html)
     lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]

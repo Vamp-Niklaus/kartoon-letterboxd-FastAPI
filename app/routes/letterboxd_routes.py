@@ -17,6 +17,7 @@ from app.letterboxd.list_service import (
     crawl_directory_pages,
     ensure_curated_seeds,
     ingest_directory_html,
+    ingest_discovered_lists,
     scrape_and_store_list,
     search_lists,
     serialize_doc,
@@ -57,6 +58,13 @@ class IngestHtmlRequest(BaseModel):
     kind: str = "directory"
     category: str = "Discovered Lists"
     autoScrape: bool = False
+    resolveLimit: int = 5
+
+
+class IngestJsonRequest(BaseModel):
+    lists: list[dict] = Field(default_factory=list)
+    category: str = "Discovered Lists"
+    autoScrape: bool = True
     resolveLimit: int = 5
 
 
@@ -284,6 +292,19 @@ def ingest_html(body: IngestHtmlRequest):
 
     ingested = ingest_directory_html(body.html, category=body.category, auto_scrape=body.autoScrape, resolve_limit=body.resolveLimit)
     return {"ok": True, "kind": "directory", **ingested}
+
+
+@router.post("/letterboxd/ingest/json")
+def ingest_json(body: IngestJsonRequest):
+    if not body.lists:
+        raise HTTPException(status_code=400, detail="lists array is required")
+    res = ingest_discovered_lists(
+        body.lists,
+        default_category=body.category,
+        auto_scrape=body.autoScrape,
+        resolve_limit=body.resolveLimit,
+    )
+    return {"ok": True, **res}
 
 
 @router.get("/letterboxd/directories")

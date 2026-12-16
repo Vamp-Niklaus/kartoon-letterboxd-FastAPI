@@ -138,12 +138,15 @@
         <button type="button" class="btn btn-sm" id="collectorCloseBtn">Close</button>
       </div>
       <p style="color:var(--text-muted);font-size:13px;margin:10px 0;">
-        Letterboxd protects directory index pages (<code>/official/lists/</code>, <code>/crew/lists/</code>, <code>/oscars/lists/</code>, <code>/festival_cannes/lists/</code>) with Cloudflare.
-        Open <strong>https://letterboxd.com</strong> in Chrome, press <strong>F12 → Console</strong>, and run this snippet to stream all discovered lists straight into your backend &amp; MongoDB (with auto-scraping):
+        <strong>Important:</strong> Open <strong>https://letterboxd.com</strong> in a tab first, then press <strong>F12 → Console</strong> on that <strong>letterboxd.com</strong> tab (not on Render) and run this script. If Letterboxd's CSP blocks direct upload, it automatically downloads <code>letterboxd_discovered.json</code> which you can upload below.
       </p>
-      <pre class="json-box" id="collectorCode" style="max-height:280px;"></pre>
-      <div class="row-gap" style="margin-top:12px;">
+      <pre class="json-box" id="collectorCode" style="max-height:260px;"></pre>
+      <div class="row-gap" style="margin-top:12px;align-items:center;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary btn-sm" id="copyCollectorBtn">Copy Console Snippet</button>
+        <label class="btn btn-sm" style="cursor:pointer;">
+          Upload letterboxd_discovered.json
+          <input type="file" id="uploadDiscoveredInput" accept=".json,application/json" style="display:none;" />
+        </label>
       </div>
     </div>
   </div>

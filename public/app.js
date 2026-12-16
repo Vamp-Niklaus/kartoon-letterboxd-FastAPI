@@ -37,6 +37,7 @@ const els = {
   collectorCloseBtn: document.getElementById('collectorCloseBtn'),
   collectorCode: document.getElementById('collectorCode'),
   copyCollectorBtn: document.getElementById('copyCollectorBtn'),
+  uploadDiscoveredInput: document.getElementById('uploadDiscoveredInput'),
   tmdbForm: document.getElementById('tmdbForm'),
   tmdbInput: document.getElementById('tmdbInput'),
   tmdbResult: document.getElementById('tmdbResult'),
@@ -472,6 +473,10 @@ els.syncFullBtn.addEventListener('click', () => triggerCuratedSync(0, 0));
 
 function buildCollectorSnippet() {
   return `(async () => {
+  if (!location.hostname.includes('letterboxd.com')) {
+    alert('Please open https://letterboxd.com and run this in THAT tab Console!');
+    return;
+  }
   const API = ${JSON.stringify(location.origin)};
   const dirs = [
     { base: '/official/lists/', start: 1, end: 45, cat: 'Official Lists' },
@@ -479,20 +484,67 @@ function buildCollectorSnippet() {
     { base: '/oscars/lists/', start: 1, end: 6, cat: 'Award Winners' },
     { base: '/festival_cannes/lists/', start: 1, end: 2, cat: 'Award Winners' }
   ];
+  const allLists = [];
+  let directPushOk = true;
+  const parser = new DOMParser();
+
   for (const d of dirs) {
     for (let p = d.start; p <= d.end; p++) {
       const url = p === 1 ? d.base : d.base + 'page/' + p + '/';
-      const html = await fetch(url).then(r => r.text());
-      const res = await fetch(API + '/api/letterboxd/ingest/html', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ html, kind: 'directory', category: d.cat, autoScrape: true, resolveLimit: 5 })
-      }).then(r => r.json());
-      console.log(d.cat, 'page', p, '-> discovered:', res.discovered, 'new:', res.upserted);
-      if (!res.nextUrl || !res.discovered) break;
+      const resp = await fetch(url);
+      if (!resp.ok) { console.warn('Stopped', url, resp.status); break; }
+      const doc = parser.parseFromString(await resp.text(), 'text/html');
+      const pageItems = [];
+      const seen = new Set();
+      doc.querySelectorAll('section.list-set, article.list-summary, li.list-summary').forEach((el) => {
+        const a = el.querySelector('h2 a[href*="/list/"], a.list-link[href*="/list/"], a[href*="/list/"]');
+        if (!a) return;
+        const absUrl = new URL(a.getAttribute('href'), 'https://letterboxd.com').href;
+        if (seen.has(absUrl)) return;
+        seen.add(absUrl);
+        const ownerEl = el.querySelector('.attribution a.owner, .owner a, .name');
+        const cntTxt = (el.querySelector('.value, .film-count')?.textContent || '').replace(/,/g, '');
+        const m = cntTxt.match(/(\\d+)/);
+        pageItems.push({
+          name: a.textContent.trim(),
+          url: absUrl,
+          owner: ownerEl ? ownerEl.textContent.trim() : '',
+          movieCount: m ? Number(m[1]) : 0,
+          category: d.cat
+        });
+      });
+      if (!pageItems.length) break;
+      allLists.push(...pageItems);
+      if (directPushOk) {
+        try {
+          const r = await fetch(API + '/api/letterboxd/ingest/json', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lists: pageItems, category: d.cat, autoScrape: true, resolveLimit: 5 })
+          });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          const j = await r.json();
+          console.log(d.cat, 'page', p, '-> pushed:', j.discovered, 'new:', j.upserted);
+        } catch (err) {
+          directPushOk = false;
+          console.warn('Direct push blocked (will download JSON at end):', err.message);
+        }
+      } else {
+        console.log(d.cat, 'page', p, '-> collected:', pageItems.length, 'total:', allLists.length);
+      }
+      if (!doc.querySelector('a.next')) break;
     }
   }
-  console.log('ALL DONE!');
+  if (!directPushOk && allLists.length) {
+    const blob = new Blob([JSON.stringify(allLists, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'letterboxd_discovered.json';
+    a.click();
+    console.log('Downloaded letterboxd_discovered.json (' + allLists.length + ' lists). Upload it in your backend UI!');
+  } else {
+    console.log('ALL DONE! Total lists:', allLists.length);
+  }
 })();`;
 }
 
@@ -507,6 +559,27 @@ els.collectorModal.addEventListener('click', (e) => {
 els.copyCollectorBtn.addEventListener('click', () => {
   navigator.clipboard.writeText(els.collectorCode.textContent || '');
   showToast('Browser collector script copied');
+});
+els.uploadDiscoveredInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const lists = JSON.parse(await file.text());
+    const res = await fetch('/api/letterboxd/ingest/json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lists, autoScrape: true, resolveLimit: 5 }),
+    }).then((r) => r.json());
+    els.collectorModal.classList.add('hidden');
+    els.sseDrawer.classList.remove('hidden');
+    showToast(`Imported ${res.discovered} lists (${res.upserted} new) — scraping started!`);
+    loadStatsAndCategories();
+    loadItems(true);
+  } catch (err) {
+    showToast(`Upload failed: ${err.message}`);
+  } finally {
+    e.target.value = '';
+  }
 });
 
 els.dirCrawlForm.addEventListener('submit', async (e) => {
