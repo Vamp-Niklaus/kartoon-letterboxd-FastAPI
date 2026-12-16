@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: kartoon-letterboxd-fastapi
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: MONGODB_URI2
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: api_backend
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
+      - key: TMDB_BEARER_TOKEN
+        sync: false

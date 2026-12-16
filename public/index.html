@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Letterboxd & API Backend Explorer</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dots">
+        <span class="dot orange"></span>
+        <span class="dot green"></span>
+        <span class="dot blue"></span>
+      </span>
+      <span>Letterboxd Metadata & Sync Explorer</span>
+    </div>
+
+    <div class="topbar-stats" id="topStats">
+      <span class="stat-pill">Lists: <strong id="statLists">—</strong></span>
+      <span class="stat-pill">Synced: <strong id="statSynced">—</strong></span>
+      <span class="stat-pill">Films Mapped: <strong id="statFilms">—</strong></span>
+    </div>
+
+    <div class="topbar-actions">
+      <button type="button" class="live-pill" id="toggleSseBtn" title="Toggle real-time event feed">
+        <span class="pulse"></span>
+        <span id="sseStatusText">Live SSE</span>
+      </button>
+      <a class="btn btn-sm" href="/health">Health</a>
+      <a class="btn btn-sm" href="/admin">Admin</a>
+      <a class="btn btn-primary" href="/docs">API Studio (/docs)</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="panel-block">
+        <h3>Search Lists / Films</h3>
+        <div class="col-gap">
+          <input id="searchInput" class="input" type="search" placeholder="Search title, curator, film..." />
+          <label class="checkbox-row">
+            <input type="checkbox" id="liveSearchToggle" />
+            <span>Try live Letterboxd search</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel-block">
+        <h3>Categories</h3>
+        <div class="cat-list" id="categoryList"></div>
+      </div>
+
+      <div class="panel-block">
+        <h3>Scrape Any List URL</h3>
+        <form id="scrapeForm" class="col-gap">
+          <input id="scrapeUrlInput" class="input" type="url" placeholder="https://letterboxd.com/user/list/slug/" required />
+          <input id="scrapeCatInput" class="input" type="text" placeholder="Category (optional)" />
+          <button type="submit" class="btn btn-primary" id="scrapeBtn">Scrape & Store Now</button>
+        </form>
+      </div>
+
+      <div class="panel-block">
+        <h3>Bulk Sync Curated</h3>
+        <div class="row-gap">
+          <button type="button" class="btn btn-sm" id="sync5Btn">Sync Next 5</button>
+          <button type="button" class="btn btn-sm" id="syncAllBtn">Sync All Pending</button>
+        </div>
+      </div>
+
+      <div class="panel-block">
+        <h3>TMDB ID -> Letterboxd</h3>
+        <form id="tmdbForm" class="row-gap">
+          <input id="tmdbInput" class="input" type="number" placeholder="e.g. 27205" required />
+          <button type="submit" class="btn btn-sm">Map</button>
+        </form>
+        <div id="tmdbResult" style="margin-top:8px;font-size:12px;color:var(--text-muted);"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="tabs">
+        <div class="tab-group">
+          <button type="button" class="tab-btn active" id="tabListsBtn">Collections & Lists</button>
+          <button type="button" class="tab-btn" id="tabFilmsBtn">All Stored Films Metadata</button>
+        </div>
+        <div id="resultSummary" style="font-size:12.5px;color:var(--text-muted);"></div>
+      </div>
+
+      <div id="listDetailView" class="hidden"></div>
+      <div id="cardsGrid" class="cards-grid"></div>
+      <div style="display:flex;justify-content:center;margin-top:20px;">
+        <button type="button" class="btn hidden" id="loadMoreBtn">Load More</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Film Metadata Modal -->
+  <div id="filmModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <h2 id="filmModalTitle" style="margin:0;font-size:18px;">Film Metadata</h2>
+        <div class="row-gap">
+          <button type="button" class="btn btn-sm" id="filmRefreshBtn">Refresh Film</button>
+          <button type="button" class="btn btn-sm" id="filmCloseBtn">Close</button>
+        </div>
+      </div>
+      <div id="filmModalBody" style="margin-top:14px;"></div>
+    </div>
+  </div>
+
+  <!-- Live SSE Drawer -->
+  <div id="sseDrawer" class="sse-drawer hidden">
+    <div class="sse-header">
+      <span>Real-Time SSE Events</span>
+      <button type="button" class="btn btn-sm" id="clearSseBtn">Clear</button>
+    </div>
+    <div class="sse-log" id="sseLog"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

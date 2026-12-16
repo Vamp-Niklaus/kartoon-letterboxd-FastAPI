@@ -1,0 +1,419 @@
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from pymongo import ASCENDING, DESCENDING
+
+from app.config import settings
+from app.db import COLLECTIONS, get_db
+from app.letterboxd.curated_seeds import CURATED_LETTERBOXD_LISTS
+from app.letterboxd.events import event_bus
+from app.letterboxd.film_resolver import resolve_films_batch, to_soulstash_movie_item
+from app.letterboxd.http_client import CloudflareBlockedError, fetch_letterboxd_html
+from app.letterboxd.parser import (
+    extract_list_identity,
+    parse_letterboxd_list_directory,
+    parse_letterboxd_list_page,
+    slugify,
+)
+
+
+def serialize_doc(doc: dict | None) -> dict | None:
+    if doc is None:
+        return None
+    out = {}
+    for k, v in doc.items():
+        if k == "_id":
+            out["_id"] = str(v)
+        elif isinstance(v, datetime):
+            dt = v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+            out[k] = dt.isoformat()
+        else:
+            out[k] = v
+    return out
+
+
+def scrape_and_store_list(
+    raw_url: str,
+    *,
+    category: str = "",
+    name_override: str = "",
+    resolve_films: bool = True,
+    max_pages: int = 100,
+) -> dict:
+    identity = extract_list_identity(raw_url)
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    existing = lists_col.find_one({"$or": [{"slug": identity["slug"]}, {"url": identity["url"]}]})
+
+    current_url = identity["url"]
+    page = 0
+    list_meta = {
+        "title": name_override or (existing.get("name") if existing else "") or "",
+        "description": (existing.get("description") if existing else "") or "",
+        "owner": identity["owner"],
+    }
+    raw_items: list[dict] = []
+    seen_slugs: set[str] = set()
+
+    while current_url and page < max_pages:
+        page += 1
+        html, _, _ = fetch_letterboxd_html(current_url)
+        parsed = parse_letterboxd_list_page(html, current_url)
+
+        if page == 1:
+            if parsed["title"]:
+                list_meta["title"] = name_override or parsed["title"]
+            if parsed["description"]:
+                list_meta["description"] = parsed["description"]
+            if parsed["owner"]:
+                list_meta["owner"] = parsed["owner"]
+
+        for item in parsed["items"]:
+            if item["filmSlug"] in seen_slugs:
+                continue
+            seen_slugs.add(item["filmSlug"])
+            raw_items.append(item)
+
+        event_bus.publish(
+            "list:progress",
+            {
+                "slug": identity["slug"],
+                "stage": "pages",
+                "page": page,
+                "totalPages": parsed["totalPages"],
+                "filmsFound": len(raw_items),
+            },
+        )
+
+        current_url = parsed["nextUrl"]
+        if current_url and settings.scrape_delay_ms > 0:
+            time.sleep(settings.scrape_delay_ms / 1000.0)
+
+    if resolve_films and raw_items:
+        def _on_prog(done: int, total: int):
+            if done % 10 == 0 or done == total:
+                event_bus.publish(
+                    "list:progress",
+                    {"slug": identity["slug"], "stage": "films", "resolved": done, "total": total},
+                )
+
+        resolved_batch = resolve_films_batch(raw_items, on_progress=_on_prog)
+        movies = [to_soulstash_movie_item(b["item"], b["resolved"]) for b in resolved_batch]
+    else:
+        movies = [to_soulstash_movie_item(item, None) for item in raw_items]
+
+    first_backdrop = next((m["backdrop_path"] for m in movies if m.get("backdrop_path")), "")
+    banner = (
+        first_backdrop
+        if first_backdrop.startswith("http")
+        else (f"https://image.tmdb.org/t/p/w1280{first_backdrop}" if first_backdrop else (existing.get("banner", "") if existing else ""))
+    )
+
+    prev_slugs = {m.get("letterboxdSlug") or m.get("slug") or str(m.get("id")) for m in (existing.get("movies", []) if existing else [])}
+    next_slugs = {m.get("letterboxdSlug") or str(m.get("id")) for m in movies}
+    added_count = len(next_slugs - prev_slugs)
+    removed_count = len(prev_slugs - next_slugs)
+
+    now = datetime.now(timezone.utc)
+    final_name = list_meta["title"] or identity["listSlug"].replace("-", " ")
+    doc = {
+        "slug": identity["slug"],
+        "listSlug": identity["listSlug"],
+        "shortSlug": slugify(final_name),
+        "url": identity["url"],
+        "name": final_name,
+        "description": list_meta["description"] or "",
+        "owner": list_meta["owner"] or identity["owner"],
+        "category": category or (existing.get("category") if existing else "") or "Community Lists",
+        "source": "letterboxd",
+        "username": "letterboxd",
+        "banner": banner,
+        "movieCount": len(movies),
+        "movies": movies,
+        "pagesScraped": page,
+        "syncStatus": "synced",
+        "lastError": "",
+        "lastSyncedAt": now,
+        "updatedAt": now,
+    }
+    lists_col.update_one(
+        {"slug": identity["slug"]},
+        {"$set": doc, "$setOnInsert": {"createdAt": now}},
+        upsert=True,
+    )
+
+    diff = {"addedCount": added_count, "removedCount": removed_count, "movieCount": len(movies)}
+    event_bus.publish("list:updated", {"slug": identity["slug"], "name": final_name, "url": identity["url"], **diff})
+    return {"list": serialize_doc(doc), "diff": diff}
+
+
+def ensure_curated_seeds(*, scrape_missing: bool = False, scrape_limit: int = 0) -> dict:
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    now = datetime.now(timezone.utc)
+    inserted = 0
+
+    for idx, seed in enumerate(CURATED_LETTERBOXD_LISTS):
+        identity = extract_list_identity(seed["url"])
+        res = lists_col.update_one(
+            {"slug": identity["slug"]},
+            {
+                "$setOnInsert": {
+                    "slug": identity["slug"],
+                    "listSlug": identity["listSlug"],
+                    "shortSlug": slugify(seed["name"]),
+                    "url": identity["url"],
+                    "name": seed["name"],
+                    "description": "",
+                    "owner": seed.get("owner") or identity["owner"],
+                    "category": seed["category"],
+                    "source": "letterboxd",
+                    "username": "letterboxd",
+                    "banner": "",
+                    "expectedCount": seed.get("expectedCount", 0),
+                    "movieCount": 0,
+                    "movies": [],
+                    "popularityRank": idx + 1,
+                    "syncStatus": "pending",
+                    "lastSyncedAt": None,
+                    "createdAt": now,
+                    "updatedAt": now,
+                }
+            },
+            upsert=True,
+        )
+        if res.upserted_id is not None:
+            inserted += 1
+
+    job = None
+    if scrape_missing:
+        cursor = (
+            lists_col.find({"$or": [{"syncStatus": "pending"}, {"movieCount": 0}]}, {"url": 1, "category": 1, "name": 1})
+            .sort("popularityRank", ASCENDING)
+        )
+        if scrape_limit > 0:
+            cursor = cursor.limit(scrape_limit)
+        targets = list(cursor)
+        if targets:
+            job = start_bulk_scrape_job(targets, label="curated-seed-sync")
+
+    return {"totalCurated": len(CURATED_LETTERBOXD_LISTS), "inserted": inserted, "job": job}
+
+
+def start_bulk_scrape_job(
+    targets: list,
+    *,
+    label: str = "bulk-scrape",
+    resolve_films: bool = True,
+    max_pages: int = 100,
+) -> dict:
+    job_id = str(uuid.uuid4())
+    jobs_col = get_db()[COLLECTIONS["LETTERBOXD_JOBS"]]
+    now = datetime.now(timezone.utc)
+    job_doc = {
+        "jobId": job_id,
+        "label": label,
+        "status": "running",
+        "total": len(targets),
+        "completed": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "errors": [],
+        "startedAt": now,
+        "finishedAt": None,
+    }
+    jobs_col.insert_one(dict(job_doc))
+
+    def _runner():
+        event_bus.publish("job:started", {"jobId": job_id, "label": label, "total": len(targets)})
+        for target in targets:
+            url = target if isinstance(target, str) else target["url"]
+            cat = "" if isinstance(target, str) else target.get("category", "")
+            name = "" if isinstance(target, str) else target.get("name", "")
+            try:
+                scrape_and_store_list(url, category=cat, name_override=name, resolve_films=resolve_films, max_pages=max_pages)
+                job_doc["succeeded"] += 1
+            except Exception as exc:
+                job_doc["failed"] += 1
+                job_doc["errors"].append({"url": url, "error": str(exc)})
+            job_doc["completed"] += 1
+            jobs_col.update_one(
+                {"jobId": job_id},
+                {
+                    "$set": {
+                        "completed": job_doc["completed"],
+                        "succeeded": job_doc["succeeded"],
+                        "failed": job_doc["failed"],
+                        "errors": job_doc["errors"][-20:],
+                    }
+                },
+            )
+            event_bus.publish(
+                "job:progress",
+                {
+                    "jobId": job_id,
+                    "completed": job_doc["completed"],
+                    "total": job_doc["total"],
+                    "succeeded": job_doc["succeeded"],
+                    "failed": job_doc["failed"],
+                },
+            )
+
+        job_doc["status"] = "completed"
+        job_doc["finishedAt"] = datetime.now(timezone.utc)
+        jobs_col.update_one({"jobId": job_id}, {"$set": {"status": "completed", "finishedAt": job_doc["finishedAt"]}})
+        event_bus.publish(
+            "job:completed",
+            {
+                "jobId": job_id,
+                "label": label,
+                "total": job_doc["total"],
+                "succeeded": job_doc["succeeded"],
+                "failed": job_doc["failed"],
+            },
+        )
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return serialize_doc(job_doc)
+
+
+def ingest_directory_html(html: str, *, category: str = "Discovered Lists") -> dict:
+    parsed = parse_letterboxd_list_directory(html)
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    now = datetime.now(timezone.utc)
+    upserted = 0
+
+    for item in parsed["results"]:
+        res = lists_col.update_one(
+            {"slug": item["slug"]},
+            {
+                "$set": {
+                    "name": item["name"],
+                    "owner": item["owner"],
+                    "description": item["description"],
+                    "expectedCount": item["movieCount"],
+                    "updatedAt": now,
+                },
+                "$setOnInsert": {
+                    "slug": item["slug"],
+                    "listSlug": item["listSlug"],
+                    "shortSlug": slugify(item["name"]),
+                    "url": item["url"],
+                    "category": category,
+                    "source": "letterboxd",
+                    "username": "letterboxd",
+                    "banner": "",
+                    "movieCount": 0,
+                    "movies": [],
+                    "syncStatus": "pending",
+                    "lastSyncedAt": None,
+                    "createdAt": now,
+                },
+            },
+            upsert=True,
+        )
+        if res.upserted_id is not None:
+            upserted += 1
+
+    return {"discovered": len(parsed["results"]), "upserted": upserted, "lists": parsed["results"], "nextUrl": parsed["nextUrl"]}
+
+
+def search_lists(*, q: str = "", category: str = "", page: int = 1, limit: int = 20, live: bool = False) -> dict:
+    lists_col = get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+    clean_q = (q or "").strip()
+    offset = (page - 1) * limit
+
+    live_blocked = False
+    live_discovered: list[dict] = []
+    live_has_next = False
+
+    if live and clean_q:
+        search_url = f"https://letterboxd.com/search/lists/{clean_q}/page/{page}/"
+        try:
+            html, _, _ = fetch_letterboxd_html(search_url)
+            ingested = ingest_directory_html(html, category=f"Search: {clean_q}")
+            live_discovered = ingested["lists"]
+            live_has_next = bool(ingested["nextUrl"])
+        except CloudflareBlockedError:
+            live_blocked = True
+        except Exception:
+            pass
+
+    flt: dict = {}
+    if category:
+        flt["category"] = {"$regex": f"^{re.escape(category)}$", "$options": "i"}
+    if clean_q:
+        rx = {"$regex": re.escape(clean_q), "$options": "i"}
+        flt["$or"] = [
+            {"name": rx},
+            {"description": rx},
+            {"owner": rx},
+            {"slug": rx},
+            {"category": rx},
+            {"movies.title": rx},
+        ]
+
+    total = lists_col.count_documents(flt)
+    docs = list(
+        lists_col.find(flt)
+        .sort([("movieCount", DESCENDING), ("popularityRank", ASCENDING), ("updatedAt", DESCENDING)])
+        .skip(offset)
+        .limit(limit)
+    )
+
+    return {
+        "query": clean_q,
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "hasMore": (offset + len(docs) < total) or live_has_next,
+        "liveSearchBlocked": live_blocked,
+        "clientSearchUrl": f"https://letterboxd.com/search/lists/{clean_q}/page/{page}/" if clean_q else None,
+        "liveDiscoveredCount": len(live_discovered),
+        "lists": [serialize_doc(d) for d in docs],
+    }
+
+
+def to_soulstash_collection_entry(doc: dict) -> dict:
+    movies = doc.get("movies") or []
+    return {
+        "username": "letterboxd",
+        "source": "letterboxd",
+        "slug": doc.get("slug"),
+        "category": doc.get("category") or "Letterboxd",
+        "url": doc.get("url"),
+        "lastSyncedAt": doc.get("lastSyncedAt"),
+        "collection": {
+            "name": doc.get("name"),
+            "slug": doc.get("slug"),
+            "description": doc.get("description") or "",
+            "banner": doc.get("banner") or "",
+            "movieCount": doc.get("movieCount") or len(movies),
+            "movies": movies,
+        },
+    }
+
+
+def start_auto_sync_scheduler() -> None:
+    if settings.auto_sync_interval_hours <= 0:
+        return
+
+    def _loop():
+        interval_sec = settings.auto_sync_interval_hours * 3600
+        while True:
+            time.sleep(interval_sec)
+            try:
+                cutoff = datetime.now(timezone.utc) - timedelta(hours=settings.stale_list_hours)
+                stale = list(
+                    get_db()[COLLECTIONS["LETTERBOXD_LISTS"]]
+                    .find({"$or": [{"lastSyncedAt": {"$lt": cutoff}}, {"lastSyncedAt": None}]}, {"url": 1, "category": 1, "name": 1})
+                    .sort("popularityRank", ASCENDING)
+                    .limit(10)
+                )
+                if stale:
+                    start_bulk_scrape_job(stale, label="scheduled-auto-sync")
+            except Exception:
+                pass
+
+    threading.Thread(target=_loop, daemon=True).start()
