@@ -277,6 +277,30 @@ def follow_hop(url: str) -> str:
         return url
 
 
+def _stream_entries(body):
+    if isinstance(body, list):
+        return body
+    if not isinstance(body, dict):
+        return []
+    for key in ("streams", "stream", "sources"):
+        value = body.get(key)
+        if isinstance(value, list):
+            return value
+    data = body.get("data")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("streams", "stream", "sources"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+def _stream_url(item: dict) -> str:
+    return str(item.get("url") or item.get("externalUrl") or item.get("external_url") or "").strip()
+
+
 def resolve_streams(kind: str, target_id: str) -> list[dict]:
     """Resolve playable URLs with the stored Stremio token. The token is never logged."""
     from app.kartoons.token_store import get_tokens_doc
@@ -287,25 +311,39 @@ def resolve_streams(kind: str, target_id: str) -> list[dict]:
     media = "series" if kind in {"series", "tv", "show"} else "movie"
     streams: list[dict] = []
     status = 502
+    used_host = HOSTS[0]
+
+    def read(res):
+        try:
+            body = res.json()
+        except Exception:
+            body = {}
+        return _stream_entries(body)
+
     with httpx.Client(timeout=8.0, follow_redirects=True) as client:
         for host in HOSTS:
+            url = f"{host}/api/stremio/stream/{media}/{target_id}.json"
             try:
-                res = client.get(
-                    f"{host}/api/stremio/stream/{media}/{target_id}.json",
-                    params={"token": token},
-                    timeout=6.0,
-                )
+                res = client.get(url, params={"token": token}, timeout=6.0)
             except httpx.HTTPError:
                 status = 502
                 continue
             status = res.status_code
-            try:
-                body = res.json()
-            except Exception:
-                body = {}
-            found = body.get("streams") if isinstance(body, dict) else None
-            if status == 200 and isinstance(found, list) and found:
+            found = read(res)
+            if not found and status in (200, 401, 403):
+                try:
+                    res = client.get(
+                        url,
+                        headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                        timeout=6.0,
+                    )
+                    status = res.status_code
+                    found = read(res)
+                except httpx.HTTPError:
+                    found = []
+            if status == 200 and found:
                 streams = found
+                used_host = host
                 break
     if not streams:
         log.info("kartoons stremio returned no streams status=%s id=%s", status, target_id)
@@ -316,7 +354,9 @@ def resolve_streams(kind: str, target_id: str) -> list[dict]:
     for item in streams:
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url") or "").strip()
+        url = _stream_url(item)
+        if url.startswith("/"):
+            url = used_host + url
         if not url or url in seen or len(chosen) >= 6:
             continue
         seen.add(url)

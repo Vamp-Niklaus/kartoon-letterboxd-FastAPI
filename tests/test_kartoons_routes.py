@@ -162,6 +162,13 @@ def test_resolve_stream_uses_stored_token(client, monkeypatch):
     assert "stored-token" not in res.text
 
 
+def test_stream_entries_accept_nested_and_external_urls():
+    nested = live_client._stream_entries({"data": {"sources": [{"externalUrl": "https://cdn.example/a"}]}})
+    assert nested[0]["externalUrl"] == "https://cdn.example/a"
+    assert live_client._stream_url({"externalUrl": "https://cdn.example/a"}) == "https://cdn.example/a"
+    assert live_client._stream_entries({"streams": []}) == []
+
+
 def test_unknown_slug_without_live(client, monkeypatch):
     def _missing(*_args, **_kwargs):
         raise live_client.KartoonsLiveError(404)

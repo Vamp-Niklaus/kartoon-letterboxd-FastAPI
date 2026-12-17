@@ -1,6 +1,6 @@
 {
   "name": "kartoon-letterboxd-app",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Letterboxd & Kartoons Explorer Android APK + FastAPI backend",
   "private": true,
   "scripts": {
