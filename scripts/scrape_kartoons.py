@@ -45,7 +45,7 @@ from app.db import connect_db
 from app.kartoons.token_store import get_tokens_doc, update_tokens
 
 # Optional: paste your Bearer JWT directly here, or leave "" to auto-load from MongoDB `kartoons_auth`
-BEARER_TOKEN = ""
+BEARER_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJyYWtlc2hrdW1hciIsImV4cCI6MTc5OTk5MTgxNSwidHlwZSI6ImFjY2VzcyJ9.vkxLubb3t7rihIcZB2hIUpQ-WXuGjzEzU2azj7aYUIc"
 
 HOSTS = [
     "https://api.kartoons.to",
@@ -399,9 +399,9 @@ def stage_3_movie_details(db, client: KartoonsClient) -> None:
     save_state(db, {"stage": "movie_details"})
     print(f"[Stage 3/4] Syncing {remaining} remaining movie details (of {total})...")
 
-    cursor = col.find({"detailSynced": {"$ne": True}}, {"slug": 1, "title": 1}).sort([("_id", ASCENDING)])
+    items = list(col.find({"detailSynced": {"$ne": True}}, {"slug": 1, "title": 1}).sort([("_id", ASCENDING)]))
     done_now = 0
-    for item in cursor:
+    for item in items:
         slug = item["slug"]
         payload = client.get_json(f"/api/movies/{quote(slug, safe='')}")
         data = clean_kartoons_payload(payload.get("data") or {})
@@ -435,13 +435,15 @@ def stage_4_show_details_and_episodes(db, client: KartoonsClient, state: dict) -
     save_state(db, {"stage": "show_details"})
     print(f"[Stage 4/4] Syncing {remaining} remaining shows + all seasons/episodes (of {total})...")
 
-    cursor = shows_col.find(
-        {"detailSynced": {"$ne": True}},
-        {"slug": 1, "title": 1, "seasons": 1, "detailPayloadFetched": 1, "kartoonsId": 1},
-    ).sort([("_id", ASCENDING)])
+    shows = list(
+        shows_col.find(
+            {"detailSynced": {"$ne": True}},
+            {"slug": 1, "title": 1, "seasons": 1, "detailPayloadFetched": 1, "kartoonsId": 1},
+        ).sort([("_id", ASCENDING)])
+    )
 
     done_shows = 0
-    for show in cursor:
+    for show in shows:
         show_slug = show["slug"]
         show_title = show.get("title") or show_slug
         show_kid = show.get("kartoonsId") or ""
