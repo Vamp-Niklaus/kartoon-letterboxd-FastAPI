@@ -29,7 +29,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Kartoon & Letterboxd API Backend",
-    version="1.0.5",
+    version="1.0.6",
     docs_url=None,
     redoc_url=None,
     lifespan=lifespan,

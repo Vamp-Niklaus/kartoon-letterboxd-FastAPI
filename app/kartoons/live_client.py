@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -239,3 +240,92 @@ def refresh_show_background(slug: str) -> None:
         fetch_detail_once("show", slug, force=True)
     except Exception:
         log.info("background show refresh skipped for %s", slug)
+
+
+_LABEL_SUFFIX = re.compile(r"(?i)\s*-\s*S\d+E\d+\s*$")
+_HOP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "Origin": "https://web.stremio.com",
+    "Referer": "https://web.stremio.com/",
+}
+
+
+def parse_hop(body: bytes) -> str:
+    """Return the redirect target when body is a single http(s) URL, else ''."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff").strip()
+    if not text or "#EXT" in text or text.startswith("{") or text.startswith("<"):
+        return ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if (line.startswith("https://") or line.startswith("http://")) and " " not in line and "\t" not in line:
+            return line
+        return ""
+    return ""
+
+
+def follow_hop(url: str) -> str:
+    try:
+        with httpx.Client(timeout=3.0, follow_redirects=True) as client:
+            res = client.get(url, headers=_HOP_HEADERS)
+            if res.status_code != 200:
+                return url
+            hop = parse_hop(res.content[: 64 * 1024])
+            return hop or url
+    except httpx.HTTPError:
+        return url
+
+
+def resolve_streams(kind: str, target_id: str) -> list[dict]:
+    """Resolve playable URLs with the stored Stremio token. The token is never logged."""
+    from app.kartoons.token_store import get_tokens_doc
+
+    token = ((get_tokens_doc() or {}).get("stremio_token") or "").strip()
+    if not token:
+        raise KartoonsLiveError(401, "no stremio token")
+    media = "series" if kind in {"series", "tv", "show"} else "movie"
+    streams: list[dict] = []
+    status = 502
+    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+        for host in HOSTS:
+            try:
+                res = client.get(
+                    f"{host}/api/stremio/stream/{media}/{target_id}.json",
+                    params={"token": token},
+                    timeout=6.0,
+                )
+            except httpx.HTTPError:
+                status = 502
+                continue
+            status = res.status_code
+            try:
+                body = res.json()
+            except Exception:
+                body = {}
+            found = body.get("streams") if isinstance(body, dict) else None
+            if status == 200 and isinstance(found, list) and found:
+                streams = found
+                break
+    if not streams:
+        log.info("kartoons stremio returned no streams status=%s id=%s", status, target_id)
+        raise KartoonsLiveError(502 if status < 400 else status, "no streams")
+
+    chosen: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in streams:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url or url in seen or len(chosen) >= 6:
+            continue
+        seen.add(url)
+        label = str(item.get("title") or item.get("name") or "Kartoon Stream")
+        label = _LABEL_SUFFIX.sub("", label).strip() or "Kartoon Stream"
+        chosen.append((url, label))
+    if not chosen:
+        raise KartoonsLiveError(502, "no streams")
+    with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
+        urls = list(pool.map(follow_hop, [url for url, _label in chosen]))
+    log.info("kartoons stremio resolved id=%s count=%s", target_id, len(urls))
+    return [{"url": url, "label": label} for url, (_raw, label) in zip(urls, chosen)]

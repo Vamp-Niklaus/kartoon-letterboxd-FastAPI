@@ -140,6 +140,28 @@ def test_search_ranking_and_type(client):
     assert [item["slug"] for item in movies.json()["data"]] == ["doraemon-movie"]
 
 
+def test_parse_hop_keeps_playlists_and_takes_bare_urls():
+    assert live_client.parse_hop(b"#EXTM3U\nhttps://cdn.example/a.m3u8\n") == ""
+    assert live_client.parse_hop(b'{"streams":[]}') == ""
+    assert live_client.parse_hop(b"https://cdn.example/real.m3u8\n") == "https://cdn.example/real.m3u8"
+    assert live_client.parse_hop(b"") == ""
+
+
+def test_resolve_stream_uses_stored_token(client, monkeypatch):
+    def fake_resolve(kind, target_id):
+        assert kind == "series"
+        assert target_id == "episode-1"
+        return [{"url": "https://cdn.example/play.m3u8", "label": "Hindi"}]
+
+    monkeypatch.setattr("app.routes.kartoons_routes.resolve_streams", fake_resolve)
+    res = client.get("/api/kartoons/resolve-stream?type=series&id=episode-1")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["success"] is True
+    assert body["streams"][0]["url"] == "https://cdn.example/play.m3u8"
+    assert "stored-token" not in res.text
+
+
 def test_unknown_slug_without_live(client, monkeypatch):
     def _missing(*_args, **_kwargs):
         raise live_client.KartoonsLiveError(404)

@@ -9,7 +9,13 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, BackgroundTasks, Query
 from fastapi.responses import JSONResponse
 
-from app.kartoons.live_client import fetch_detail_once, fetch_episodes_once, refresh_show_background
+from app.kartoons.live_client import (
+    KartoonsLiveError,
+    fetch_detail_once,
+    fetch_episodes_once,
+    refresh_show_background,
+    resolve_streams,
+)
 from app.kartoons.normalize import normalize_title, sanitize_kartoons_doc
 from app.kartoons.repository import (
     catalog_is_empty,
@@ -43,6 +49,23 @@ def _stale_show(doc: dict) -> bool:
     if synced.tzinfo is None:
         synced = synced.replace(tzinfo=timezone.utc)
     return synced < datetime.now(timezone.utc) - timedelta(hours=STALE_HOURS)
+
+
+@router.get("/resolve-stream")
+def resolve_stream(type: str = "movie", id: str = "", slug: str = ""):
+    kind = "show" if type in {"series", "tv", "show"} else "movie"
+    target = (id or "").strip()
+    if not target and slug.strip():
+        doc = fetch_detail_once(kind, slug.strip()) or {}
+        target = str(doc.get("kartoonsId") or doc.get("_id") or "").strip()
+    if not target:
+        return JSONResponse({"success": False, "error": "Missing id or slug", "streams": []}, status_code=400)
+    try:
+        streams = resolve_streams("series" if kind == "show" else "movie", target)
+    except KartoonsLiveError as exc:
+        status = exc.status if exc.status in {400, 401, 404, 502} else 502
+        return JSONResponse({"success": False, "streams": []}, status_code=status)
+    return {"success": True, "streams": streams}
 
 
 @router.get("/search")
