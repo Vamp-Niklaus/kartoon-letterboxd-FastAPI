@@ -42,10 +42,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.db import connect_db
+from app.kartoons.normalize import clean_kartoons_payload, normalize_title
 from app.kartoons.token_store import get_tokens_doc, update_tokens
 
 # Optional: paste your Bearer JWT directly here, or leave "" to auto-load from MongoDB `kartoons_auth`
-BEARER_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJyYWtlc2hrdW1hciIsImV4cCI6MTc5OTk5MTgxNSwidHlwZSI6ImFjY2VzcyJ9.vkxLubb3t7rihIcZB2hIUpQ-WXuGjzEzU2azj7aYUIc"
+BEARER_TOKEN = ""
 
 HOSTS = [
     "https://api.kartoons.to",
@@ -129,13 +130,10 @@ def save_state(db, updates: dict[str, Any]) -> None:
     )
 
 
-def clean_kartoons_payload(raw: dict) -> dict:
-    """Copies API object while moving immutable `_id` to `kartoonsId` for safe Mongo upserts."""
-    copy = dict(raw)
-    kid = copy.pop("_id", None)
-    if kid is not None:
-        copy["kartoonsId"] = str(kid)
-    return copy
+def stamp_search(cleaned: dict) -> dict:
+    if cleaned.get("title"):
+        cleaned["searchTitle"] = normalize_title(cleaned.get("title") or "")
+    return cleaned
 
 
 class KartoonsClient:
@@ -296,7 +294,7 @@ def stage_1_movies_pages(db, client: KartoonsClient, state: dict) -> None:
         now = utc_now()
         ops = []
         for raw in items:
-            cleaned = clean_kartoons_payload(raw)
+            cleaned = stamp_search(clean_kartoons_payload(raw))
             slug = cleaned.get("slug") or cleaned.get("kartoonsId")
             if not slug:
                 continue
@@ -352,7 +350,7 @@ def stage_2_shows_pages(db, client: KartoonsClient, state: dict) -> None:
         now = utc_now()
         ops = []
         for raw in items:
-            cleaned = clean_kartoons_payload(raw)
+            cleaned = stamp_search(clean_kartoons_payload(raw))
             slug = cleaned.get("slug") or cleaned.get("kartoonsId")
             if not slug:
                 continue
@@ -404,7 +402,7 @@ def stage_3_movie_details(db, client: KartoonsClient) -> None:
     for item in items:
         slug = item["slug"]
         payload = client.get_json(f"/api/movies/{quote(slug, safe='')}")
-        data = clean_kartoons_payload(payload.get("data") or {})
+        data = stamp_search(clean_kartoons_payload(payload.get("data") or {}))
         data["slug"] = data.get("slug") or slug
         data["related"] = payload.get("related") or []
         data["watchStatus"] = payload.get("watchStatus")
@@ -450,7 +448,7 @@ def stage_4_show_details_and_episodes(db, client: KartoonsClient, state: dict) -
 
         if not show.get("detailPayloadFetched"):
             payload = client.get_json(f"/api/shows/{quote(show_slug, safe='')}")
-            data = clean_kartoons_payload(payload.get("data") or {})
+            data = stamp_search(clean_kartoons_payload(payload.get("data") or {}))
             data["slug"] = data.get("slug") or show_slug
             data["related"] = payload.get("related") or []
             data["watchHistory"] = payload.get("watchHistory") or []
@@ -490,7 +488,7 @@ def stage_4_show_details_and_episodes(db, client: KartoonsClient, state: dict) -
                 now = utc_now()
                 ops = []
                 for idx, raw_ep in enumerate(ep_items):
-                    cleaned_ep = clean_kartoons_payload(raw_ep)
+                    cleaned_ep = stamp_search(clean_kartoons_payload(raw_ep))
                     ep_num = cleaned_ep.get("episodeNumber")
                     if ep_num is None:
                         ep_num = (ep_page - 1) * DEFAULT_EPISODE_LIMIT + idx + 1

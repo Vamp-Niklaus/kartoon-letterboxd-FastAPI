@@ -12,7 +12,9 @@ from app.config import settings
 from app.db import COLLECTIONS, close_db, connect_db, get_db
 from app.kartoons.token_store import get_token_status
 from app.routes.admin_routes import router as admin_router
+from app.routes.kartoons_routes import router as kartoons_router
 from app.routes.letterboxd_routes import router as letterboxd_router
+from app.letterboxd.support import router as letterboxd_support_router
 
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 START_TIME = time.time()
@@ -27,7 +29,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Kartoon & Letterboxd API Backend",
-    version="1.0.0",
+    version="1.0.5",
     docs_url=None,
     redoc_url=None,
     lifespan=lifespan,
@@ -42,6 +44,8 @@ app.add_middleware(
 )
 
 app.include_router(letterboxd_router)
+app.include_router(letterboxd_support_router)
+app.include_router(kartoons_router)
 app.include_router(admin_router)
 
 

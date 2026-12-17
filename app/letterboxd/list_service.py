@@ -119,6 +119,12 @@ def scrape_and_store_list(
 
     now = datetime.now(timezone.utc)
     final_name = list_meta["title"] or identity["listSlug"].replace("-", " ")
+    from app.letterboxd.completeness import compute_completeness
+
+    expected = int((existing or {}).get("expectedCount") or len(movies) or 0)
+    completeness = compute_completeness(
+        {"populated": True, "movieCount": len(movies), "expectedCount": expected, "movies": movies}
+    )
     doc = {
         "slug": identity["slug"],
         "listSlug": identity["listSlug"],
@@ -138,6 +144,8 @@ def scrape_and_store_list(
         "lastError": "",
         "lastSyncedAt": now,
         "updatedAt": now,
+        "resolvedCount": completeness["resolvedCount"],
+        "isComplete": completeness["isComplete"],
     }
     lists_col.update_one(
         {"slug": identity["slug"]},

@@ -1,12 +1,13 @@
 import base64
 import json
+import os
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
 from app.db import COLLECTIONS, get_db
 
 DOC_ID = "tokens"
-DEFAULT_STREMIO_TOKEN = "_IZEwoeqSz3BorfYE6feI-EgD91AXqX1nNw7Sn2rkDw"
+DEFAULT_STREMIO_TOKEN = os.getenv("KARTOONS_STREMIO_TOKEN", "")
 
 
 def extract_stremio_token(raw: str | None) -> str:

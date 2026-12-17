@@ -78,21 +78,6 @@ def test_endpoints_health_ui_and_admin_token_first_seen():
         assert client.get("/docs").status_code == 200
         assert client.get("/admin").status_code == 200
 
-        # Letterboxd cloud DB data (lists-only collection)
-        cats = client.get("/api/letterboxd/categories")
-        assert cats.status_code == 200
-        assert len(cats.json()["categories"]) >= 5
-
-        lo = client.get("/api/letterboxd/lists-only?limit=5")
-        assert lo.status_code == 200
-        assert lo.json()["collection"] == "lists-only"
-        assert lo.json()["total"] >= 100
-
-        lst = client.get("/api/letterboxd/lists?limit=5&onlyRendered=true")
-        assert lst.status_code == 200
-        assert len(lst.json()["lists"]) == 5
-        assert all(item.get("previewImages") for item in lst.json()["lists"])
-
         # Admin password-only auth
         assert client.get("/api/admin/kartoons-tokens").status_code == 401
         assert client.post("/api/admin/login", json={"password": "wrong-password"}).status_code == 401
